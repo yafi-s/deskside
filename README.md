@@ -16,21 +16,24 @@ They need no account, no installation, no settings and no Claude subscription.
 
 ## See it
 
-<p>
-<a href="docs/media/session.mp4"><img src="docs/media/session.gif" width="360" align="left" hspace="24" alt="Film of a whole session in the friend's window: the five words, Sam asking to connect, the click on Allow, Claude fixing the printer step by step, one question, and the end."></a>
-</p>
+<table>
+<tr>
+<td width="390"><a href="docs/media/session.mp4"><img src="docs/media/session.gif" width="370" alt="Film of a whole session in the friend's window: the five words, Sam asking to connect, the click on Allow, Claude fixing the printer step by step, one question, and the end."></a></td>
+<td valign="middle">
 
-**What your friend sees**, from the five words to "It is over", in 41 seconds.
+**What your friend sees**, in 41 seconds
 
-- The words go out through any chat.
-- They check the number and click **Allow**.
-- Every step appears as it happens, and the little one on the dock acts it out: typing, carrying papers, pushing the mouse.
-- When something serious comes up, he holds up a sign and Claude waits for a click.
-- When it is over, he leaves, and so does all access.
+1. The five words go out through any chat.
+2. They check the number and click **Allow**.
+3. Every step appears as it happens. The little one on the dock acts it out: he types, carries papers and pushes the mouse.
+4. When something serious comes up, he holds up a sign, and Claude waits for a click.
+5. When it is over he leaves, and so does all access.
 
-The window is the real program, played with a made-up printer problem. [Watch it sharper as a video](docs/media/session.mp4).
+This is the real program, played with a made-up printer problem. [Watch it sharper as a video.](docs/media/session.mp4)
 
-<br clear="both">
+</td>
+</tr>
+</table>
 
 | Five words to send | Who wants in, and how much Claude may do |
 |:---:|:---:|
