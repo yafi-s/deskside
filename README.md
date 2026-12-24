@@ -14,11 +14,31 @@ They need no account, no installation, no settings and no Claude subscription.
 | Checks the number, clicks **Allow** | See "Connected" and talk to Claude as usual |
 | Watches, answers questions with buttons, or clicks **Stop** | Watch their screen live in your browser |
 
+## See it
+
 <p>
-<img src="docs/images/waiting.png" width="250" alt="Deskside showing five words to send">
-<img src="docs/images/allow.png" width="250" alt="Deskside asking whether to allow a helper named Sam">
-<img src="docs/images/connected.png" width="250" alt="Deskside listing what Claude is doing, with Undo and Stop buttons">
+<a href="docs/media/session.mp4"><img src="docs/media/session.gif" width="360" align="left" hspace="24" alt="Film of a whole session in the friend's window: the five words, Sam asking to connect, the click on Allow, Claude fixing the printer step by step, one question, and the end."></a>
 </p>
+
+**What your friend sees**, from the five words to "It is over", in 41 seconds.
+
+- The words go out through any chat.
+- They check the number and click **Allow**.
+- Every step appears as it happens, and the little one on the dock acts it out: typing, carrying papers, pushing the mouse.
+- When something serious comes up, he holds up a sign and Claude waits for a click.
+- When it is over, he leaves, and so does all access.
+
+The window is the real program, played with a made-up printer problem. [Watch it sharper as a video](docs/media/session.mp4).
+
+<br clear="both">
+
+| Five words to send | Who wants in, and how much Claude may do |
+|:---:|:---:|
+| <img src="docs/images/waiting.png" width="330" alt="The words maple otter violin comet lantern, a button to copy them, and the line: Nobody is connected."> | <img src="docs/images/allow.png" width="330" alt="Sam wants to help, the number 4821, three choices for what Claude may do, and the buttons Allow and No."> |
+| **Every step, while it happens** | **A question, with exactly what will run** |
+| <img src="docs/images/working.png" width="330" alt="A list of what Claude has done, switches for the screen and the mouse, an Undo button and Stop."> | <img src="docs/images/question.png" width="330" alt="Claude asks to update the graphics driver. It uses administrator rights. The exact command is shown above Yes and No."> |
+
+<!-- computer use -->
 
 ## Start
 

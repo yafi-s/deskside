@@ -221,6 +221,10 @@ impl Stage {
                     && -TALL < line.bottom() - 3.0
             })
         };
+        // His snowman melts when words need its place.
+        if self.built.is_some_and(|(x, _)| !clear(x, 10.0, 10.0)) {
+            self.built = None;
+        }
         let left = if self.scene == Scene::Asking { 46.0 } else { HALF };
         let (from, until) = (left + 6.0, self.width - HALF - 6.0);
         self.seat = match self.scene {
@@ -812,6 +816,8 @@ mod tests {
             Scene::Working(Icon::Hand),
             Scene::Working(Icon::Look),
         ];
+        // He built it when there was room; then the words came.
+        stage.built = Some((60.0, 3.0));
         for scene in scenes {
             for frame in 0..2_400 {
                 stage.step(scene, &words, dock(), 1.0 / 30.0, false);
@@ -819,6 +825,12 @@ mod tests {
                 if frame > 60
                     && let Some(place) = stage.standing(dock())
                 {
+                    if let Some((x, _)) = stage.built {
+                        let snowman = Rect::from_min_max(pos2(x + 8.0 - 9.0, 270.0), pos2(x + 8.0 + 9.0, 300.0));
+                        for line in &words {
+                            assert!(!snowman.intersect(*line).is_positive(), "the snowman covers {line:?}");
+                        }
+                    }
                     for line in &words {
                         let shared = place.shrink(4.0).intersect(*line);
                         assert!(
