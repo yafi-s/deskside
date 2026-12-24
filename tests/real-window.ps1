@@ -58,6 +58,13 @@ function Click-On($item) {
 
 if ($Stage -eq 'Start') {
     Wait-For 'the words' { Find-Item 'Copy the words' } | Out-Null
+    if ($env:DESKSIDE_FILM) {
+        # Beside the other windows, where the camera sees both.
+        Add-Type -Namespace Test -Name Place -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetWindowPos(System.IntPtr window, System.IntPtr after, int x, int y, int wide, int tall, uint flags);'
+        $area = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+        $window = [IntPtr]$root.FindFirst('Children', $mine).Current.NativeWindowHandle
+        [Test.Place]::SetWindowPos($window, [IntPtr]::Zero, $area.Right - 470, 60, 0, 0, 1) | Out-Null
+    }
     "The words were on screen after $([math]::Round(((Get-Date) - $started).TotalSeconds, 1)) seconds."
     # The picture is taken before the words are used up, but a new session
     # gets new words, so it gives nothing away once this run is over.

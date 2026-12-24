@@ -45,6 +45,7 @@ jobs:
         run: |
           choco install ffmpeg -y --no-progress | Select-Object -Last 2
           Set-DisplayResolution -Width 1600 -Height 900 -Force
+          (New-Object -ComObject Shell.Application).MinimizeAll()
           Add-Type -AssemblyName System.Windows.Forms
           "Screen: $([System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Size)"
           'DESKSIDE_FILM=1' >> $env:GITHUB_ENV
@@ -64,11 +65,21 @@ jobs:
             New-Item -ItemType Directory -Force pictures | Out-Null
             $path = [Environment]::GetEnvironmentVariable('Path', 'Machine')
             $env:Path = "$path;$env:ChocolateyInstall\bin"
-            $what = '-y -loglevel error -f gdigrab -framerate 20 -i desktop -c:v libx264 -preset veryfast -crf 20 -pix_fmt yuv420p -movflags +frag_keyframe pictures\film.mp4'
-            $camera = Start-Process ffmpeg $what -PassThru -WindowStyle Hidden
+            $what = '-y -loglevel error -f gdigrab -framerate 20 -i desktop -c:v libx264 -preset veryfast -crf 20 -pix_fmt yuv420p pictures\film.mp4'
+            $start = [Diagnostics.ProcessStartInfo]::new((Get-Command ffmpeg).Source, $what)
+            $start.UseShellExecute = $false
+            $start.RedirectStandardInput = $true
+            $start.WorkingDirectory = $PWD.Path
+            $camera = [Diagnostics.Process]::Start($start)
           }
-          ./tests/real-window.ps1 -Stage Stay -Minutes $env:MINUTES
-          if ($camera) { Stop-Process $camera }
+          try { ./tests/real-window.ps1 -Stage Stay -Minutes $env:MINUTES }
+          finally {
+            if ($camera) {
+              # The film is only complete when the camera ends by itself.
+              $camera.StandardInput.Write('q')
+              $null = $camera.WaitForExit(30000)
+            }
+          }
       - name: Did Windows ask about the firewall?
         if: always()
         shell: pwsh

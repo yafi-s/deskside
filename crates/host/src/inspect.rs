@@ -109,14 +109,37 @@ pub fn read(command: &str, folder: &Path) -> Option<Reading> {
 /// The PowerShell scripts that a command starts, as they are on disk now.
 fn scripts(reading: &Reading, folder: &Path) -> impl Iterator<Item = String> {
     const LARGEST: u64 = 1024 * 1024;
+    // A command that also writes files or changes the folder may start a script
+    // that is not on disk yet, or another one than this would find.
+    const SHIFTS: [&str; 10] = [
+        "set-location",
+        "push-location",
+        "set-content",
+        "add-content",
+        "out-file",
+        "copy-item",
+        "move-item",
+        "rename-item",
+        "invoke-webrequest",
+        "new-item",
+    ];
+    let named = |c: &Named| c.name.as_deref().is_some_and(|n| SHIFTS.contains(&n));
+    let shifting = !reading.writes.is_empty() || reading.commands.iter().any(named);
     let found: Vec<String> = reading
         .commands
         .iter()
         .map(|c| c.raw.trim_matches(['"', '\'']))
-        .filter(|raw| raw.to_lowercase().ends_with(".ps1"))
+        .filter_map(|raw| {
+            if raw.to_lowercase().ends_with(".ps1") {
+                return Some(raw.to_owned());
+            }
+            // PowerShell finds a.ps1 for .\a as well.
+            let longer = format!("{raw}.ps1");
+            (raw.contains(['\\', '/']) && folder.join(&longer).is_file()).then_some(longer)
+        })
         .map(|raw| {
             let path = folder.join(raw);
-            let small = std::fs::metadata(&path).is_ok_and(|m| m.len() <= LARGEST);
+            let small = !shifting && std::fs::metadata(&path).is_ok_and(|m| m.len() <= LARGEST);
             // What cannot be read here is handed on as something unreadable.
             small.then(|| std::fs::read(&path).ok()).flatten().map_or_else(
                 || "(".to_owned(),

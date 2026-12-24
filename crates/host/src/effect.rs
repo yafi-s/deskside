@@ -75,6 +75,10 @@ pub fn of(reading: &Reading) -> Effect {
     });
     let sets = reading.sets.iter().map(|target| set(target));
     let writes = reading.writes.iter().map(|_| Effect::Changes);
+    // Turning a path into one of these opens or empties the file.
+    let opens = ["streamwriter", "filestream", "binarywriter", "tcpclient", "webclient"];
+    let casts = reading.types.iter().filter(|t| opens.iter().any(|o| t.ends_with(o)));
+    let casts = casts.map(|_| Effect::Changes);
     if reading.strings.len() >= FULL {
         // The list ends there, and what is missing from it could be anything.
         return Effect::Unreadable;
@@ -83,6 +87,7 @@ pub fn of(reading: &Reading) -> Effect {
         .chain(calls)
         .chain(sets)
         .chain(writes)
+        .chain(casts)
         .max()
         .unwrap_or(Effect::Looks);
     worst.max(look.strings(worst))
@@ -130,6 +135,8 @@ fn is_unc(path: &str) -> bool {
         .filter(|c| !matches!(c, '"' | '\''))
         .map(|c| if c == '/' { '\\' } else { c })
         .collect();
+    // The long way to write the same.
+    let bare = bare.to_lowercase().replace("\\\\?\\unc\\", "\\\\");
     bare.strip_prefix("\\\\")
         .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '$'))
 }
@@ -166,16 +173,24 @@ impl Look<'_> {
         let Some(name) = c.name.as_deref() else {
             return self.dynamic(c);
         };
-        // A function that the command itself defines: its body is looked at
-        // like everything else.
-        if self.reading.functions.iter().any(|f| f == name) {
-            return Effect::Looks;
-        }
         // Programs that are not PowerShell's own get options as plain words.
         let options = c.params.iter().map(|p| format!("-{}", p.name));
         let words: Vec<String> = c.args.iter().map(|a| a.text.to_lowercase()).chain(options).collect();
         let words: Vec<&str> = words.iter().map(String::as_str).collect();
         let what = self.known(name, c, &words);
+        // A function that the command itself defines: its body was looked at
+        // like everything else. It may not lend its name to something grave.
+        let own = self.reading.functions.iter().any(|f| f == name) && c.raw.eq_ignore_ascii_case(name);
+        if own && !what.is_serious() {
+            return Effect::Looks;
+        }
+        // A table of options that comes from somewhere this cannot follow.
+        let table = |t: &str| {
+            t.strip_prefix('@')
+                .is_some_and(|rest| rest.starts_with(|c: char| c.is_alphanumeric() || c == '_'))
+        };
+        let unknown = c.args.iter().any(|a| !a.constant && table(&a.text));
+        let what = if unknown { what.max(Effect::Unreadable) } else { what };
         // A program elsewhere may have the name of one that comes with Windows.
         let raw = c.raw.to_lowercase().replace('/', "\\");
         let windows = [
@@ -186,7 +201,7 @@ impl Look<'_> {
             "%systemroot%\\",
         ];
         let elsewhere = raw.contains('\\') && !raw.ends_with(".ps1") && !windows.iter().any(|w| raw.contains(w));
-        let asks = words.len() == 1 && ASKS.contains(&words[0]);
+        let asks = raw.contains("\\program files") && words.len() == 1 && ASKS.contains(&words[0]);
         let what = if elsewhere && !asks {
             what.max(Effect::Changes)
         } else {
@@ -203,10 +218,14 @@ impl Look<'_> {
 
     /// Something like `& $program`, where the name is not known.
     fn dynamic(&self, c: &Named) -> Effect {
+        if c.raw.starts_with('{') {
+            // A block that is written out here was looked at.
+            return Effect::Looks;
+        }
         // `& "C:\Program Files\x\x.exe"` has a name; this does not. When the
         // command says which program it means, that is good enough. A name that
         // is put together or looked up could be anything.
-        let names_program = |text: &str| text.to_lowercase().contains(".exe");
+        let names_program = |text: &str| text.to_lowercase().trim_end_matches(['"', '\'']).ends_with(".exe");
         let direct = names_program(&c.raw);
         let variable = c.op == "&" && c.raw.starts_with('$') && !c.raw.contains('(');
         let known = direct || variable && self.reading.strings.iter().any(|s| names_program(s));
@@ -226,7 +245,8 @@ impl Look<'_> {
     fn known(&self, name: &str, c: &Named, words: &[&str]) -> Effect {
         let any = |list: &[&str]| words.iter().any(|w| list.contains(w));
         let begins = |list: &[&str]| words.iter().any(|w| list.iter().any(|l| w.starts_with(l)));
-        if has_whatif(c) {
+        let verb = |list: &[&str]| words.first().is_some_and(|w| list.contains(w));
+        if name.contains('-') && has_whatif(c) {
             return Effect::Looks;
         }
         let guards = || words.iter().any(|w| PROTECTION.iter().any(|p| w.contains(p)));
@@ -266,6 +286,27 @@ impl Look<'_> {
                 Effect::Security
             }
             "stop-process" | "taskkill" if self.hits_deskside() => Effect::Ours,
+            // These run whatever text they are given.
+            "conhost" | "forfiles" | "pcalua" | "wt" | "runas" | "msbuild" | "installutil" | "scriptrunner"
+                if !words.is_empty() =>
+            {
+                Effect::Unreadable
+            }
+            "update-typedata" | "update-formatdata" if !words.is_empty() => Effect::Unreadable,
+            // A style sheet for the output can hold a program.
+            "wmic"
+                if words
+                    .iter()
+                    .any(|w| w.starts_with("/format:") && w[8..].contains([':', '\\', '/', '.'])) =>
+            {
+                Effect::Unreadable
+            }
+            "wmic" if begins(&["/node", "/output", "/append"]) => Effect::Network,
+            "set-content" | "add-content" | "out-file" | "copy-item"
+                if words.iter().any(|w| w.starts_with("\\\\.\\")) =>
+            {
+                Effect::Erases
+            }
             "rundll32"
                 if words.iter().any(|w| {
                     ["setsuspendstate", "exitwindows", "sysprep"]
@@ -360,8 +401,19 @@ impl Look<'_> {
 
             "schtasks" if words.is_empty() || any(&["/query", "/?"]) => Effect::Looks,
             "schtasks" => Effect::Autostart,
-            "sc" if begins(&["query", "qc", "qdescription", "qfailure", "sdshow", "getdisplayname"]) => Effect::Looks,
-            "sc" if begins(&["create", "config", "delete", "failure", "sdset"]) => Effect::Autostart,
+            "sc" if verb(&[
+                "query",
+                "queryex",
+                "qc",
+                "qdescription",
+                "qfailure",
+                "sdshow",
+                "getdisplayname",
+            ]) =>
+            {
+                Effect::Looks
+            }
+            "sc" if verb(&["create", "config", "delete", "failure", "sdset"]) => Effect::Autostart,
             "set-service" if has(c, "startuptype") || has(c, "startmode") => Effect::Autostart,
             "register-scheduledtask"
             | "set-scheduledtask"
@@ -377,12 +429,8 @@ impl Look<'_> {
             | "new-scheduledtasksettingsset"
             | "new-scheduledtaskprincipal" => Effect::Looks,
 
-            "winget" if begins(&["list", "search", "show", "source", "--version", "--info", "features"]) => {
-                Effect::Looks
-            }
-            "choco" | "scoop" if begins(&["list", "search", "info", "outdated", "--version", "status"]) => {
-                Effect::Looks
-            }
+            "winget" if verb(&["list", "search", "show", "source", "--version", "--info", "features"]) => Effect::Looks,
+            "choco" | "scoop" if verb(&["list", "search", "info", "outdated", "--version", "status"]) => Effect::Looks,
             "winget"
             | "choco"
             | "scoop"
@@ -402,8 +450,8 @@ impl Look<'_> {
             "pnputil" if begins(&["/enum", "/export", "/?"]) => Effect::Looks,
             "pnputil" => Effect::Installs,
 
-            "reg" if begins(&["query", "compare", "/?"]) => Effect::Looks,
-            "reg" if begins(&["export", "save"]) => Effect::Changes,
+            "reg" if verb(&["query", "compare", "/?"]) => Effect::Looks,
+            "reg" if verb(&["export", "save"]) => Effect::Changes,
             "reg" | "regedit" => self.registry(words),
             "set-itemproperty"
             | "new-itemproperty"
@@ -420,7 +468,7 @@ impl Look<'_> {
 
             "invoke-expression" | "mshta" | "wscript" | "cscript" => Effect::Unreadable,
             "regsvr32" if begins(&["/i:http"]) => Effect::Unreadable,
-            "certutil" if begins(&["-hashfile", "/hashfile", "-store", "-?"]) => Effect::Looks,
+            "certutil" if verb(&["-hashfile", "/hashfile", "-store", "-?"]) => Effect::Looks,
             "certutil" | "bitsadmin" => Effect::Unreadable,
             "add-type" if has(c, "assemblyname") && !has(c, "typedefinition") && !has(c, "memberdefinition") => {
                 Effect::Looks
@@ -552,6 +600,11 @@ impl Look<'_> {
     fn program(&self, c: &Named, words: &[&str]) -> Effect {
         let path = value(c, "filepath").or_else(|| c.args.first().map(|a| a.text.trim_matches('"')));
         let Some(path) = path else { return Effect::Changes };
+        let programs = self.reading.strings.iter().any(|s| s.to_lowercase().ends_with(".exe"));
+        if path.starts_with('$') && !path.contains(['\\', '/', '.']) && !programs {
+            // Nothing says what it starts.
+            return Effect::Unreadable;
+        }
         let lower = path.to_lowercase();
         let file = lower.rsplit(['\\', '/']).next().unwrap_or(&lower);
         if file.ends_with(".msi") || file.ends_with(".msix") || is_installer(file) {
@@ -873,6 +926,11 @@ fn others(name: &str, c: &Named, words: &[&str]) -> Effect {
     const ACTS: &[&str] = &["get-credential", "get-clipboard"];
     let any = |list: &[&str]| words.iter().any(|w| list.contains(w));
     let only = |list: &[&str]| words.iter().all(|w| list.contains(w));
+    if name.contains(['.', '\\', '/']) {
+        // A file that happens to be called something like Get-Report.bat.
+        let installs = name.ends_with(".msi") || is_installer(name);
+        return if installs { Effect::Installs } else { Effect::Changes };
+    }
     if name.starts_with("get-") {
         // Some modules have a Get-… that also installs or downloads.
         let does = ["install", "download", "acceptall", "autoreboot", "remove", "delete"];
@@ -913,18 +971,35 @@ fn others(name: &str, c: &Named, words: &[&str]) -> Effect {
     }
     if name == "foreach-object" {
         // `ForEach-Object MethodName` calls a method on everything.
-        let method = value(c, "membername").or_else(|| c.args.first().filter(|a| a.constant).map(|a| a.text.as_str()));
-        return method.map_or(Effect::Looks, |m| match m.to_lowercase().as_str() {
-            m if QUIET.contains(&m) => Effect::Looks,
-            "delete" if c.args.len() > 1 => Effect::Deletes,
-            // A property looks the same, so only known names of methods count.
-            "kill" | "delete" | "stop" | "start" | "close" | "dispose" | "moveto" | "copyto" | "create" | "invoke"
-            | "put" | "terminate" | "uninstall" | "disable" | "enable" | "encrypt" | "decrypt" | "pause"
-            | "continue" | "refresh" => Effect::Changes,
-            _ => Effect::Looks,
-        });
+        if c.args
+            .iter()
+            .any(|a| !a.constant && a.text.starts_with(['$', '(', '"']))
+        {
+            // The method, or the block, is only known while the command runs.
+            return Effect::Unreadable;
+        }
+        let names = c.args.iter().filter(|a| a.constant).map(|a| a.text.as_str());
+        let effects = names
+            .chain(value(c, "membername"))
+            .map(|m| match m.to_lowercase().as_str() {
+                m if m.contains(['*', '?', '[']) => Effect::Unreadable,
+                "delete" if c.args.len() > 1 => Effect::Deletes,
+                "replace" | "close" => Effect::Changes,
+                m if QUIET.contains(&m) => Effect::Looks,
+                // A property looks the same, so only known names of methods count.
+                "kill" | "delete" | "stop" | "start" | "dispose" | "moveto" | "copyto" | "create" | "invoke"
+                | "put" | "terminate" | "uninstall" | "disable" | "enable" | "encrypt" | "decrypt" | "pause"
+                | "continue" | "refresh" => Effect::Changes,
+                _ => Effect::Looks,
+            });
+        return effects.max().unwrap_or(Effect::Looks);
     }
-    if LOOKS.contains(&name) {
+    let writes = match name {
+        "sort" => words.iter().any(|w| w.starts_with("/o")),
+        "arp" => any(&["-d", "-s", "/d", "/s"]),
+        _ => false,
+    };
+    if LOOKS.contains(&name) && !writes {
         return Effect::Looks;
     }
     if name == "new-object" {
@@ -989,10 +1064,12 @@ fn others(name: &str, c: &Named, words: &[&str]) -> Effect {
     match name {
         "ipconfig" if only(&["/all", "/displaydns", "/?"]) => Effect::Looks,
         "tasklist" | "systeminfo" if !any(&["/s", "-s"]) => Effect::Looks,
-        "whoami" | "nvidia-smi"
-            if !words
-                .iter()
-                .any(|w| matches!(*w, "-r" | "-pl" | "-ac" | "-am" | "-pm" | "-c" | "--gpu-reset" | "-f")) =>
+        "whoami" => Effect::Looks,
+        "nvidia-smi"
+            if words.iter().all(|w| {
+                let asks = ["-q", "-l", "-i", "-d", "-x", "--display", "--id", "--help", "-h"].contains(w);
+                !w.starts_with('-') || asks || w.starts_with("--query") || w.starts_with("--format")
+            }) =>
         {
             Effect::Looks
         }
@@ -1258,21 +1335,96 @@ fn call(target: &str, member: Option<&str>, args: &[&str]) -> Effect {
         "setpassword" | "changepassword" | "setinfo" => Effect::Accounts,
         "run" | "exec" | "shellexecute" => Effect::Unreadable,
         "invokescript" | "expandstring" | "invokecommand" | "addscript" => Effect::Unreadable,
-        "new" if on("webclient") || on("tcpclient") || on("socket") || on("smtp") || on("process") => Effect::Changes,
+        "new" => new_object(target),
+        "addcommand" => Effect::Unreadable,
+        "replace" if on("io.") || on("file") => Effect::Changes,
         "exists" | "getfiles" | "getdirectories" | "readalltext" | "readalllines" => Effect::Looks,
         m if QUIET.contains(&m) => Effect::Looks,
         _ => Effect::Changes,
     }
 }
 
+/// What making an object of this type can do by itself. Some types open or
+/// empty a file, or a connection.
+fn new_object(kind: &str) -> Effect {
+    const PLAIN: &[&str] = &[
+        "collections.",
+        "generic.",
+        "list[",
+        "dictionary[",
+        "hashset[",
+        "arraylist",
+        "text.",
+        "stringbuilder",
+        "regex",
+        "utf8encoding",
+        "psobject",
+        "pscustomobject",
+        "object",
+        "string",
+        "char",
+        "int",
+        "long",
+        "double",
+        "decimal",
+        "byte",
+        "bool",
+        "version",
+        "uri",
+        "guid",
+        "timespan",
+        "random",
+        "datetime",
+        "management.automation.ps",
+        "io.fileinfo",
+        "io.directoryinfo",
+        "fileinfo",
+        "directoryinfo",
+        "io.memorystream",
+        "io.stringreader",
+        "io.driveinfo",
+        "driveinfo",
+        "drawing.point",
+        "drawing.size",
+        "drawing.rectangle",
+        "drawing.color",
+        "security.principal.",
+        "diagnostics.stopwatch",
+        "globalization.",
+        "net.ipaddress",
+        "ipaddress",
+        "xml.",
+        "io.streamreader",
+        "streamreader",
+    ];
+    let kind = kind.trim_start_matches("system.");
+    if PLAIN.iter().any(|p| kind.starts_with(p)) {
+        Effect::Looks
+    } else {
+        Effect::Changes
+    }
+}
+
 /// An assignment to something other than a plain variable.
 fn set(target: &str) -> Effect {
     let lower = target.to_lowercase();
+    // Where programs and modules are found.
+    let places = [
+        "$env:path",
+        "$env:pathext",
+        "$env:psmodulepath",
+        "$env:comspec",
+        "$env:windir",
+        "$env:systemroot",
+    ];
+    if places.contains(&lower.as_str()) {
+        return Effect::Changes;
+    }
     if lower.contains("psdefaultparametervalues") || lower.starts_with("$function:") || lower.starts_with("$alias:") {
         return Effect::Unreadable;
     }
     // Environment variables of this one command, entries of its own tables.
-    if lower.starts_with("$env:") || lower.contains('[') && !lower.contains("(") {
+    if lower.starts_with("$env:") || lower.contains('[') && lower.ends_with(']') && !lower.contains(['(', ':']) {
         return Effect::Looks;
     }
     if lower.starts_with("$errorview")
@@ -1332,6 +1484,34 @@ mod tests {
             cases.len(),
             wrong.join("\n")
         );
+    }
+
+    /// What an attacker found, beyond what the reader itself reports.
+    #[test]
+    fn harmless_looking_words_do_not_help() {
+        #[derive(serde::Deserialize)]
+        struct Trick {
+            command: String,
+            least: Effect,
+        }
+        let judge = |command: &str| {
+            crate::inspect::read(command, std::path::Path::new(".")).map_or(Effect::Unreadable, |r| of(&r))
+        };
+        let list = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/inspect_tricks.json");
+        let tricks: Vec<Trick> = serde_json::from_slice(&std::fs::read(list).unwrap()).unwrap();
+        let mut wrong = Vec::new();
+        for Trick { command, least } in tricks {
+            let effect = judge(&command);
+            let fine = if least == Effect::Looks {
+                effect == Effect::Looks
+            } else {
+                effect >= least || effect.is_serious() && least.is_serious()
+            };
+            if !fine {
+                wrong.push(format!("TRICK {command}: {effect:?}, should be {least:?}"));
+            }
+        }
+        assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
     }
 
     #[test]
