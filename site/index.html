@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Deskside: let someone you trust fix your PC</title>
+<meta name="description" content="Open one small program, send five words to the person helping you, and watch while they fix your PC.">
+<link rel="icon" href="icon.png">
+<style>
+  @font-face { font-family: Atkinson; src: url(AtkinsonHyperlegibleNext.ttf); font-weight: 200 800; font-display: swap; }
+  :root { --wall: #26344f; --lit: #34476b; --lamp: #ffc94a; --desk: #e8edf4; --paper: #fff; --ink: #1a2438; --soft: #52607a; --edge: #c3cddc; --blue: #234fb5; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--desk); color: var(--ink); font: 400 1.2rem/1.55 Atkinson, "Segoe UI", system-ui, sans-serif; }
+  .in { max-width: 58rem; margin: 0 auto; padding: 0 1.5rem; }
+  header { position: relative; overflow: hidden; background: var(--lit); color: #fff; }
+  header .in { position: relative; min-height: 31rem; padding-top: 4.5rem; padding-bottom: 4rem; }
+  .scene { position: absolute; right: max(0rem, calc(50% - 40rem)); bottom: 0; height: 100%; aspect-ratio: 15 / 7; }
+  h1 { font-size: clamp(2.5rem, 6.5vw, 4rem); line-height: 1.06; letter-spacing: -.02em; font-weight: 700; margin: 0 0 1.1rem; max-width: 11em; text-wrap: balance; }
+  header p { max-width: 30rem; margin: 0 0 1.8rem; font-size: 1.3rem; }
+  .get { display: inline-block; background: var(--lamp); color: var(--ink); font-weight: 700; font-size: 1.3rem; text-decoration: none; padding: .85rem 1.6rem; border-radius: 9px; }
+  .get:hover { background: #ffd873; }
+  :focus-visible { outline: 3px solid var(--blue); outline-offset: 3px; }
+  header :focus-visible { outline-color: #fff; }
+  .small { font-size: 1rem; margin-top: .9rem; color: #dbe4f3; }
+  main.in { padding-top: 3.5rem; padding-bottom: 1rem; }
+  h2 { font-size: 1.8rem; line-height: 1.2; letter-spacing: -.01em; margin: 0 0 1.2rem; }
+  section { margin-bottom: 3.8rem; }
+  .steps { list-style: none; counter-reset: n; margin: 0; padding: 0; }
+  .steps li { counter-increment: n; display: grid; grid-template-columns: 3rem 1fr; padding: 1.15rem 0; border-top: 1px solid var(--edge); max-width: 44rem; }
+  .steps li::before { content: counter(n); font-weight: 700; font-size: 1.8rem; line-height: 1.15; color: var(--blue); }
+  .steps strong { display: block; }
+  .blocked { display: grid; grid-template-columns: 1fr 17rem; gap: 2.5rem; align-items: start; }
+  .window { background: #0063b1; color: #fff; padding: 1.2rem 1.3rem 1rem; font: 400 .92rem/1.45 "Segoe UI", system-ui, sans-serif; }
+  .window b { display: block; font-size: 1.15rem; font-weight: 400; margin-bottom: .5rem; }
+  .window u { display: block; margin-top: .5rem; }
+  .window i { display: block; width: max-content; margin: 3.2rem 0 0 auto; padding: .3rem 1rem; background: #fff; color: #000; font-style: normal; font-weight: 600; }
+  .warn { background: var(--paper); border-left: 7px solid #c02f27; padding: 1.4rem 1.6rem; max-width: 44rem; }
+  .warn h2 { font-size: 1.4rem; margin-bottom: .5rem; }
+  .warn p { margin: 0; }
+  p { max-width: 42rem; }
+  footer { border-top: 1px solid var(--edge); padding: 1.6rem 0 3rem; font-size: 1rem; color: var(--soft); }
+  a { color: var(--blue); }
+  @media (max-width: 46rem) { .blocked { grid-template-columns: 1fr; gap: 1.2rem; } header .in { min-height: 0; padding-top: 3rem; padding-bottom: 15rem; } .scene { height: 14rem; right: -1rem; } }
+</style>
+<header>
+  <svg class="scene" viewBox="0 0 1200 560" aria-hidden="true">
+    <defs><linearGradient id="light" x1=".88" y1="0" x2="0" y2=".55"><stop offset="0" stop-color="#ffc94a" stop-opacity=".62"/><stop offset="1" stop-color="#ffc94a" stop-opacity="0"/></linearGradient></defs>
+    <path d="M924 292 L1016 382 L1080 560 L40 560 L40 520 Z" fill="url(#light)"/>
+    <circle cx="975" cy="326" r="34" fill="#ffc94a"/>
+    <g stroke="#f4f6fa" stroke-width="13" stroke-linecap="round" fill="none"><path d="M1112 548 L1160 392 L1030 268"/></g>
+    <path d="M1036 246 L1000 216 L922 290 L1018 384 Z" fill="#f4f6fa"/><circle cx="1026" cy="254" r="24" fill="#f4f6fa"/><circle cx="1160" cy="392" r="15" fill="#f4f6fa"/><rect x="1040" y="542" width="150" height="18" rx="7" fill="#f4f6fa"/>
+  </svg>
+  <div class="in">
+    <h1>Let someone you trust fix your PC</h1>
+    <p>Open one small program and send five words to the person helping you. You watch everything, and one click ends it.</p>
+    <a class="get" href="https://github.com/yafi-s/deskside/releases/latest/download/Deskside.exe">Download Deskside</a>
+    <p class="small">For Windows 10 and 11. Free. Nothing gets installed.</p>
+  </div>
+</header>
+<main class="in">
+  <section>
+    <h2>What to do</h2>
+    <ol class="steps">
+      <li><div><strong>Open the file you downloaded</strong> It is called Deskside and is in your Downloads folder.</div></li>
+      <li><div><strong>Send the five words</strong> Click "Copy the words" and paste them in your chat with the person helping you, or read them out.</div></li>
+      <li><div><strong>Click Allow</strong> You will see your helper's name and a number. Check that they see the same number.</div></li>
+      <li><div><strong>Watch, or go make a coffee</strong> Every step is listed. The red Stop button ends it, and so does closing the window.</div></li>
+    </ol>
+  </section>
+  <section class="blocked">
+    <div>
+      <h2>If Windows shows a blue box</h2>
+      <p>Windows warns about programs it has not seen often, and Deskside is new. Check with your helper that you downloaded it from this page. Then click the small words <strong>More info</strong>. A <strong>Run anyway</strong> button appears; click it.</p>
+      <p>If there is no such button, or your antivirus removes the file, stop there and tell your helper. Do not turn off your antivirus.</p>
+    </div>
+    <div class="window" role="img" aria-label="The blue Windows message, with a More info link"><b>Windows protected your PC</b>Microsoft Defender SmartScreen prevented an unrecognized app from starting. Running this app might put your PC at risk.<u>More info</u><i>Don't run</i></div>
+  </section>
+  <section class="warn">
+    <h2>Did a stranger send you here?</h2>
+    <p>Then close this page. Only use Deskside with someone you know, who you asked for help. Microsoft, your bank and the police never ask you to open a program like this.</p>
+  </section>
+  <section>
+    <h2>What your helper can see</h2>
+    <p>While they are connected, your helper and Claude, an AI made by Anthropic, can see your screen and open files on your PC, so close anything private first. Unless you choose otherwise, you are asked before each change. Deskside never opens your saved passwords.</p>
+    <p>When you close the window it is over. Deskside does not start by itself and leaves no access behind.</p>
+  </section>
+</main>
+<footer><div class="in">Are you the helper? <a href="https://github.com/yafi-s/deskside">Set up your side and read how it works</a>. Deskside is open source and not made by Anthropic.</div></footer>
+</html>

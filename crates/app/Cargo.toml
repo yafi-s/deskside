@@ -1,0 +1,32 @@
+[package]
+name = "deskside"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Lets someone you trust help with this PC"
+
+[[bin]]
+name = "Deskside"
+path = "src/main.rs"
+
+[dependencies]
+deskside-core.workspace = true
+deskside-host = { path = "../host" }
+dirs.workspace = true
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "system_fonts", "wgpu_no_default_features"] }
+# Only the two Windows backends; eframe's own feature would add Vulkan too.
+wgpu = { version = "30", default-features = false, features = ["dx12", "gles", "parking_lot", "std", "wgsl"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+
+[build-dependencies]
+winresource = "0.1"
+
+[dev-dependencies]
+chrono.workspace = true
+egui_kittest = { version = "0.38", features = ["eframe", "wgpu"] }
+
+[lints]
+workspace = true

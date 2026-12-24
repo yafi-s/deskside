@@ -1,0 +1,61 @@
+# Turns a throwaway Windows machine into the friend, to test the real program
+# across two real networks. The words are encrypted for whoever started the
+# run, because the logs of a public repository are public too.
+name: Cloud friend
+
+on:
+  workflow_dispatch:
+    inputs:
+      build:
+        description: Number of the Release run whose programs to use
+        required: true
+      public_key:
+        description: RSA public key (PEM, base64 on one line) that may read the words
+        required: true
+      minutes:
+        description: How long to stay available
+        default: "10"
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  friend:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      MINUTES: ${{ inputs.minutes }}
+      PUBLIC_KEY: ${{ inputs.public_key }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with:
+          name: Windows
+          path: dist
+          run-id: ${{ inputs.build }}
+          github-token: ${{ github.token }}
+      - name: Open Deskside
+        shell: pwsh
+        run: ./tests/real-window.ps1 -Stage Start -Minutes $env:MINUTES
+      - name: Hand over the sealed words
+        uses: actions/upload-artifact@v4
+        with:
+          name: sealed-words
+          path: sealed.bin
+      - name: Be the friend until the helper leaves
+        shell: pwsh
+        run: ./tests/real-window.ps1 -Stage Stay -Minutes $env:MINUTES
+      - name: Did Windows ask about the firewall?
+        if: always()
+        shell: pwsh
+        run: |
+          $rules = Get-NetFirewallApplicationFilter | Where-Object Program -Match 'deskside' | ForEach-Object { $_ | Get-NetFirewallRule }
+          if ($rules) { $rules | Format-Table DisplayName, Action, Direction, Profile } else { 'No firewall rule was made for Deskside.' }
+          Get-NetFirewallProfile | Format-Table Name, Enabled, NotifyOnListen, DefaultInboundAction
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pictures
+          path: pictures
+          if-no-files-found: ignore

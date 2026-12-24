@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Live view – Deskside</title>
+<style>
+  :root { color-scheme: dark; --ink: #e9eef7; --dim: #9dabc4; --field: #141c2b; --panel: #1c273b; --line: #2f3e5a; --mark: #ffc94a; }
+  * { box-sizing: border-box; }
+  body { margin: 0; height: 100vh; display: grid; grid-template: auto 1fr / 1fr 21rem; background: var(--field); color: var(--ink); font: 15px/1.45 "Segoe UI", system-ui, sans-serif; }
+  header { grid-column: 1 / -1; display: flex; gap: 1rem; align-items: baseline; padding: .7rem 1.1rem; border-bottom: 1px solid var(--line); }
+  h1 { font-size: 1.05rem; font-weight: 600; margin: 0; }
+  #link { color: var(--dim); font-variant-numeric: tabular-nums; }
+  #fps { margin-left: auto; color: var(--dim); font-variant-numeric: tabular-nums; }
+  main { min-width: 0; min-height: 0; display: grid; place-items: center; padding: 1rem; }
+  img { max-width: 100%; max-height: 100%; border-radius: 4px; }
+  #note { max-width: 32rem; text-align: center; font-size: 1.15rem; }
+  aside { border-left: 1px solid var(--line); background: var(--panel); overflow: auto; }
+  h2 { font-size: .95rem; font-weight: 600; margin: 0; padding: .8rem 1rem .4rem; }
+  ol { list-style: none; margin: 0; padding: 0 1rem 1rem; }
+  li { padding: .5rem 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; white-space: pre-wrap; font: 13px/1.45 Consolas, ui-monospace, monospace; max-height: 9rem; overflow: hidden; }
+  li.working { color: var(--mark); }
+  li.failed, li.declined, li.cancelled { color: var(--dim); }
+  li.failed::after { content: "  did not work"; } li.declined::after { content: "  declined"; } li.cancelled::after { content: "  cancelled"; }
+  @media (max-width: 60rem) { body { grid-template: auto 1fr 14rem / 1fr; } aside { border-left: 0; border-top: 1px solid var(--line); } }
+</style>
+<header><h1 id="title">Connecting</h1><span id="link"></span><span id="fps"></span></header>
+<main><img id="screen" alt="The friend's screen" hidden><p id="note"></p></main>
+<aside><h2>What Claude is doing</h2><ol id="events"></ol></aside>
+<script>
+const $ = (id) => document.getElementById(id);
+const pause = (ms) => new Promise((done) => setTimeout(done, ms));
+let connected = false, shown = "", frames = [];
+
+async function watchState() {
+  for (;;) {
+    try {
+      const s = await (await fetch("state")).json();
+      connected = s.stage === "connected";
+      $("title").textContent = { idle: "Not connected", dialing: "Looking for your friend's PC", asking: `Waiting for Allow. Their screen shows ${s.detail}`,
+        connected: s.detail, reconnecting: `Reconnecting to ${s.detail}`, over: "Session over" }[s.stage] || s.stage;
+      $("link").textContent = s.link ? `${s.link.direct ? "direct" : "relayed"}, ${s.link.ms} ms` : "";
+      if (s.stage === "over") note(`The session is over: ${s.detail}.`);
+      const key = s.events.map((e) => e.id + e.state).join();
+      if (key !== shown) {
+        shown = key;
+        $("events").replaceChildren(...s.events.map((e) => { const li = document.createElement("li"); li.className = e.state; li.textContent = e.text; return li; }));
+      }
+    } catch { connected = false; $("title").textContent = "Deskside has closed"; note("Start deskside-helper again to connect."); }
+    await pause(700);
+  }
+}
+
+function note(text) { $("note").textContent = text; $("screen").hidden = !!text; }
+
+async function watchScreen() {
+  let last;
+  for (;;) {
+    if (!connected || document.hidden) { frames = []; $("fps").textContent = ""; await pause(300); continue; }
+    try {
+      const reply = await fetch("frame");
+      if (!reply.ok) { note(await reply.text()); await pause(1500); continue; }
+      const url = URL.createObjectURL(await reply.blob());
+      const img = $("screen");
+      await new Promise((done, fail) => { img.onload = done; img.onerror = fail; img.src = url; });
+      if (last) URL.revokeObjectURL(last);
+      last = url;
+      note("");
+      const now = performance.now();
+      frames = [...frames.filter((t) => now - t < 2000), now];
+      $("fps").textContent = `${(frames.length / 2).toFixed(1)} pictures a second`;
+    } catch { await pause(1000); }
+  }
+}
+watchState(); watchScreen();
+</script>
+</html>

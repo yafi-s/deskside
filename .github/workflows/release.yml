@@ -1,0 +1,78 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  # A trial run: builds and checks everything, publishes nothing.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build for ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    strategy:
+      matrix:
+        include:
+          - { os: windows-latest, name: Windows, packages: "-p deskside -p deskside-helper" }
+          - { os: ubuntu-22.04, name: Linux, packages: "-p deskside-helper" }
+          - { os: macos-latest, name: macOS, packages: "-p deskside-helper" }
+    steps:
+      - uses: actions/checkout@v5
+      - run: cargo build --release --locked ${{ matrix.packages }}
+      - name: Collect
+        shell: bash
+        run: |
+          mkdir dist
+          case "$RUNNER_OS" in
+            Windows) cp target/release/Deskside.exe target/release/deskside-helper.exe dist/ ;;
+            Linux) cp target/release/deskside-helper dist/deskside-helper-linux ;;
+            macOS) cp target/release/deskside-helper dist/deskside-helper-macos ;;
+          esac
+          ls -l dist
+      - name: Check that the window opens
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $app = Start-Process dist\Deskside.exe -PassThru
+          Start-Sleep 12
+          if ($app.HasExited) { throw "Deskside closed by itself with code $($app.ExitCode)" }
+          "The window is open: $($app.MainWindowTitle), $([math]::Round($app.WorkingSet64 / 1MB)) MB of memory"
+          Stop-Process $app
+      - name: Record where these files came from
+        if: github.ref_type == 'tag'
+        uses: actions/attest@v4
+        with:
+          subject-path: dist/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: dist
+
+  publish:
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" * --title "Deskside ${GITHUB_REF_NAME#v}" --notes-file ../docs/release-notes.md --verify-tag
