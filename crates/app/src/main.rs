@@ -2,8 +2,13 @@
 
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
-mod lamp;
+mod buddy;
+#[cfg(windows)]
+mod companion;
+mod icons;
 mod look;
+mod sky;
+mod stage;
 mod ui;
 
 use std::process::Command;
@@ -75,7 +80,7 @@ fn open(graphics: Graphics) -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_title("Deskside")
             .with_app_id("deskside")
-            .with_inner_size([440.0, 600.0])
+            .with_inner_size([440.0, 620.0])
             .with_min_inner_size([400.0, 500.0])
             .with_icon(Arc::new(icon)),
         centered: true,
@@ -107,6 +112,12 @@ fn open(graphics: Graphics) -> eframe::Result {
             OPENED.store(true, Ordering::SeqCst);
             let context: Arc<OnceLock<egui::Context>> = Arc::default();
             let _ = context.set(creation.egui_ctx.clone());
+            #[cfg(windows)]
+            {
+                darken_title_bar(creation);
+                companion::start();
+            }
+            let motion = matches!(graphics, Graphics::Normal) && animations_wanted();
             let engine = Engine::start(Options {
                 data_dir: dirs::data_local_dir()
                     .unwrap_or_else(std::env::temp_dir)
@@ -119,9 +130,56 @@ fn open(graphics: Graphics) -> eframe::Result {
                     }
                 }),
             })?;
-            Ok(Box::new(ui::App::new(&creation.egui_ctx, Arc::new(engine))))
+            Ok(Box::new(ui::App::new(&creation.egui_ctx, Arc::new(engine), motion)))
         }),
     )
+}
+
+/// False when this person turned animations off, or looks at this PC through
+/// a remote desktop, where every moving pixel costs time.
+#[cfg(windows)]
+fn animations_wanted() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, SM_REMOTESESSION, SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+        SystemParametersInfoW,
+    };
+    let mut wanted = 1i32;
+    let none = SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0);
+    // SAFETY: writes one BOOL that outlives the call.
+    let asked = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some((&raw mut wanted).cast()), none) };
+    // SAFETY: only reads a setting.
+    let remote = unsafe { GetSystemMetrics(SM_REMOTESESSION) } != 0;
+    (asked.is_err() || wanted != 0) && !remote
+}
+
+#[cfg(not(windows))]
+fn animations_wanted() -> bool {
+    true
+}
+
+/// Gives the title bar the colour of the window. Older versions of Windows
+/// ignore the parts they do not know.
+#[cfg(windows)]
+fn darken_title_bar(creation: &eframe::CreationContext<'_>) {
+    use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Dwm::{
+        DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute,
+    };
+    let Ok(handle) = creation.window_handle() else { return };
+    let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+        return;
+    };
+    let window = HWND(handle.hwnd.get() as *mut _);
+    let bgr = |c: egui::Color32| u32::from_le_bytes([c.r(), c.g(), c.b(), 0]);
+    for (attribute, value) in [
+        (DWMWA_USE_IMMERSIVE_DARK_MODE, 1),
+        (DWMWA_CAPTION_COLOR, bgr(look::NIGHT)),
+        (DWMWA_TEXT_COLOR, bgr(look::IVORY)),
+    ] {
+        // SAFETY: the window is ours, and four bytes are read from `value`.
+        let _ = unsafe { DwmSetWindowAttribute(window, attribute, (&raw const value).cast(), 4) };
+    }
 }
 
 /// The last resort when there is no window to show anything in.

@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Describes the Microsoft Store package of Deskside.exe. docs/store.md explains every choice. -->
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
+  xmlns:desktop6="http://schemas.microsoft.com/appx/manifest/desktop/windows10/6"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  IgnorableNamespaces="uap uap10 desktop6 rescap">
+
+  <!-- FILL IN: the three PUT-... values below. Copy them exactly from Partner Center,
+       Product management, View app identity details. Upper and lower case matter.
+       The publisher value there already begins with CN=, so replace all of it.
+       Raise Version for every upload; it cannot start with 0 and has to end in .0. -->
+  <Identity
+    Name="PUT-IDENTITY-NAME-HERE"
+    Publisher="CN=PUT-PUBLISHER-ID-HERE"
+    Version="1.0.0.0"
+    ProcessorArchitecture="x64" />
+  <Properties>
+    <DisplayName>Deskside</DisplayName>
+    <PublisherDisplayName>PUT-PUBLISHER-DISPLAY-NAME-HERE</PublisherDisplayName>
+    <!-- END OF FILL IN -->
+    <Logo>assets\StoreLogo.png</Logo>
+    <!-- Without these two lines, new files in AppData and all changes to HKEY_CURRENT_USER go into
+         a private copy that other programs cannot see, and repairs would silently have no effect.
+         They need the unvirtualizedResources capability below. -->
+    <desktop6:FileSystemWriteVirtualization>disabled</desktop6:FileSystemWriteVirtualization>
+    <desktop6:RegistryWriteVirtualization>disabled</desktop6:RegistryWriteVirtualization>
+  </Properties>
+
+  <Resources>
+    <Resource Language="en-us" />
+  </Resources>
+
+  <!-- 19041 is Windows 10 version 2004, the first with the uap10 attributes used below. -->
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+
+  <Capabilities>
+    <rescap:Capability Name="runFullTrust" />
+    <rescap:Capability Name="unvirtualizedResources" />
+  </Capabilities>
+
+  <Applications>
+    <Application
+      Id="Deskside"
+      Executable="Deskside.exe"
+      uap10:RuntimeBehavior="packagedClassicApp"
+      uap10:TrustLevel="mediumIL">
+      <uap:VisualElements
+        DisplayName="Deskside"
+        Description="Lets someone you trust help with this PC"
+        BackgroundColor="transparent"
+        Square150x150Logo="assets\Square150x150Logo.png"
+        Square44x44Logo="assets\Square44x44Logo.png" />
+    </Application>
+  </Applications>
+</Package>

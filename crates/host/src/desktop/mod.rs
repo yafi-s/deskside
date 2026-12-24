@@ -22,9 +22,17 @@ mod screen;
 #[cfg(windows)]
 pub use self::{
     controls::{act as ui_act, tree as ui_tree},
-    input::{input, release_all, remind_window_of_pointer},
-    screen::{focus, open, screenshot, windows},
+    input::{hands, input, release_all, remind_window_of_pointer},
+    screen::{focus, open, screenshot, settle, windows},
 };
+
+/// What Claude is doing with the mouse and keyboard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hands {
+    Move,
+    Click,
+    Keys,
+}
 
 /// An encoded picture and what it shows.
 pub struct Shot {
@@ -171,6 +179,7 @@ mod elsewhere {
         Err(Fail::error("seeing and using the screen only works on Windows so far"))
     }
 
+    pub fn settle() {}
     pub fn screenshot(_: &Target, _: Option<u32>) -> Result<Shot> {
         unsupported()
     }

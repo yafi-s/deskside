@@ -30,6 +30,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SM_SWAPBUTTON, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SetCursorPos, WindowFromPoint,
 };
 
+use super::Hands;
 use super::screen::{is_ours, process_of, require_normal_desktop};
 use crate::fail::{Fail, Result};
 
@@ -68,16 +69,64 @@ pub fn input(action: &InputAction) -> Result<()> {
         // keyboard. Give it back to the program they were using.
         super::screen::step_aside();
     }
+    note_hands(match action {
+        InputAction::Type { .. } | InputAction::Key { .. } | InputAction::Hold { .. } => Hands::Keys,
+        _ => Hands::Move,
+    });
     let result = perform(action);
+    if result.is_ok() {
+        note_hands(match action {
+            InputAction::Click { .. } | InputAction::Press => Hands::Click,
+            InputAction::Type { .. } | InputAction::Key { .. } | InputAction::Hold { .. } => Hands::Keys,
+            _ => Hands::Move,
+        });
+    }
     if result.is_err() {
         release_all();
     }
     result
 }
 
+/// The last thing Claude did with the mouse or keyboard, and when.
+static LAST: Mutex<Option<(Hands, Instant)>> = Mutex::new(None);
+
+fn note_hands(what: Hands) {
+    *LAST.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((what, Instant::now()));
+}
+
+/// What Claude last did with the mouse and keyboard, and how long ago.
+pub fn hands() -> Option<(Hands, Duration)> {
+    let last = *LAST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    last.map(|(what, at)| (what, at.elapsed()))
+}
+
 fn perform(action: &InputAction) -> Result<()> {
     match action {
-        InputAction::Move { x, y } => move_to(*x, *y),
+        InputAction::Move { x, y } => glide_to(*x, *y),
+        InputAction::Press => {
+            let at = pointer().ok_or_else(|| Fail::error("Windows did not say where the mouse is"))?;
+            check_target(at.x, at.y)?;
+            button_down(Button::Left)
+        }
+        InputAction::LetGo => button_up(Button::Left),
+        InputAction::Hold { keys, milliseconds } => {
+            check_keyboard_target()?;
+            let codes = combination(keys)?;
+            for key in &codes {
+                press(*key)?;
+            }
+            let until = Instant::now() + Duration::from_millis(u64::from(*milliseconds).min(30_000));
+            while Instant::now() < until {
+                sleep(Duration::from_millis(20));
+                // Another window in front, or the friend, ends it early.
+                check_keyboard_target()?;
+                check_friend_idle()?;
+            }
+            for key in codes.iter().rev() {
+                release(*key)?;
+            }
+            Ok(())
+        }
         InputAction::Click {
             x,
             y,
@@ -86,9 +135,10 @@ fn perform(action: &InputAction) -> Result<()> {
             modifiers,
         } => {
             check_target(*x, *y)?;
-            let modifiers = modifiers.iter().map(|m| key_code(m)).collect::<Result<Vec<u16>>>()?;
-            move_to(*x, *y)?;
+            let modifiers = codes(modifiers)?;
+            glide_to(*x, *y)?;
             sleep(Duration::from_millis(30));
+            check_target(*x, *y)?;
             for key in &modifiers {
                 press(*key)?;
             }
@@ -105,11 +155,15 @@ fn perform(action: &InputAction) -> Result<()> {
             }
             Ok(())
         }
-        InputAction::Drag { from, to } => {
+        InputAction::Drag { from, to, modifiers } => {
             check_target(from[0], from[1])?;
             check_target(to[0], to[1])?;
-            move_to(from[0], from[1])?;
+            let modifiers = codes(modifiers)?;
+            glide_to(from[0], from[1])?;
             sleep(Duration::from_millis(40));
+            for key in &modifiers {
+                press(*key)?;
+            }
             button_down(Button::Left)?;
             sleep(Duration::from_millis(60));
             const STEPS: i32 = 24;
@@ -123,32 +177,40 @@ fn perform(action: &InputAction) -> Result<()> {
             }
             check_target(to[0], to[1])?;
             sleep(Duration::from_millis(60));
-            button_up(Button::Left)
+            button_up(Button::Left)?;
+            for key in modifiers.iter().rev() {
+                release(*key)?;
+            }
+            Ok(())
         }
-        InputAction::Scroll { x, y, down, right } => {
+        InputAction::Scroll {
+            x,
+            y,
+            modifiers,
+            down,
+            right,
+        } => {
             check_target(*x, *y)?;
-            move_to(*x, *y)?;
+            let modifiers = codes(modifiers)?;
+            glide_to(*x, *y)?;
+            for key in &modifiers {
+                press(*key)?;
+            }
             for (amount, flag) in [(-down, MOUSEEVENTF_WHEEL), (*right, MOUSEEVENTF_HWHEEL)] {
                 for _ in 0..amount.unsigned_abs().min(50) {
                     send(&[mouse(flag, 0, 0, 120 * amount.signum())])?;
                     sleep(Duration::from_millis(8));
                 }
             }
+            for key in modifiers.iter().rev() {
+                release(*key)?;
+            }
             Ok(())
         }
         InputAction::Type { text } => type_text(text),
         InputAction::Key { keys, repeat } => {
             check_keyboard_target()?;
-            let codes = keys
-                .split('+')
-                .map(|k| key_code(k.trim()))
-                .collect::<Result<Vec<u16>>>()?;
-            if is_reserved(&codes) {
-                return Err(Fail::new(
-                    FailKind::NotAllowed,
-                    "Windows only accepts Ctrl+Alt+Delete from your friend's own keyboard",
-                ));
-            }
+            let codes = combination(keys)?;
             for _ in 0..(*repeat).clamp(1, 100) {
                 check_friend_idle()?;
                 check_keyboard_target()?;
@@ -162,6 +224,55 @@ fn perform(action: &InputAction) -> Result<()> {
             }
             Ok(())
         }
+    }
+}
+
+fn codes(names: &[String]) -> Result<Vec<u16>> {
+    names.iter().map(|name| key_code(name)).collect()
+}
+
+fn combination(keys: &str) -> Result<Vec<u16>> {
+    // A plus sign by itself, or at the end, is the key and not a separator.
+    let (keys, plus) = match keys.strip_suffix('+') {
+        Some(rest) => (rest.strip_suffix('+').unwrap_or(rest), true),
+        None => (keys, false),
+    };
+    let names = keys.split('+').map(str::trim).filter(|k| !k.is_empty());
+    let codes = names
+        .chain(plus.then_some("plus"))
+        .map(key_code)
+        .collect::<Result<Vec<u16>>>()?;
+    if is_reserved(&codes) {
+        return Err(Fail::new(
+            FailKind::NotAllowed,
+            "Windows only accepts Ctrl+Alt+Delete from your friend's own keyboard",
+        ));
+    }
+    Ok(codes)
+}
+
+/// Moves the mouse like a hand would, so that the friend can follow it and
+/// programs notice it on its way.
+fn glide_to(x: i32, y: i32) -> Result<()> {
+    let Some(from) = pointer() else { return move_to(x, y) };
+    let far = f64::from(x - from.x).hypot(f64::from(y - from.y));
+    if far < 6.0 {
+        return move_to(x, y);
+    }
+    let whole =
+        Duration::from_millis(110) + Duration::from_micros((far * 170.0) as u64).min(Duration::from_millis(240));
+    let start = Instant::now();
+    loop {
+        let part = (start.elapsed().as_secs_f64() / whole.as_secs_f64()).min(1.0);
+        if part >= 1.0 {
+            return move_to(x, y);
+        }
+        check_friend_idle()?;
+        // Quick at first, then settling on the target.
+        let eased = 1.0 - (1.0 - part).powi(3);
+        let between = |a: i32, b: i32| a + (f64::from(b - a) * eased).round() as i32;
+        move_to(between(from.x, x), between(from.y, y))?;
+        sleep(Duration::from_millis(8));
     }
 }
 
@@ -525,8 +636,8 @@ fn key_code(name: &str) -> Result<u16> {
         "ctrl" | "control" => 0x11,
         "alt" => 0x12,
         "shift" => 0x10,
-        "win" | "windows" | "super" | "cmd" | "meta" => 0x5b,
-        "enter" | "return" => 0x0d,
+        "win" | "windows" | "super" | "super_l" | "cmd" | "meta" => 0x5b,
+        "enter" | "return" | "kp_enter" => 0x0d,
         "tab" => 0x09,
         "esc" | "escape" => 0x1b,
         "space" => 0x20,
@@ -535,17 +646,17 @@ fn key_code(name: &str) -> Result<u16> {
         "insert" | "ins" => 0x2d,
         "home" => 0x24,
         "end" => 0x23,
-        "pageup" | "page_up" | "pgup" => 0x21,
-        "pagedown" | "page_down" | "pgdn" => 0x22,
+        "pageup" | "page_up" | "pgup" | "prior" => 0x21,
+        "pagedown" | "page_down" | "pgdn" | "next" => 0x22,
         "left" => 0x25,
         "up" => 0x26,
         "right" => 0x27,
         "down" => 0x28,
-        "printscreen" | "prtsc" => 0x2c,
-        "capslock" => 0x14,
+        "printscreen" | "print" | "prtsc" => 0x2c,
+        "capslock" | "caps_lock" => 0x14,
         "numlock" => 0x90,
         "menu" | "apps" => 0x5d,
-        "plus" | "=" => 0xbb,
+        "plus" | "=" | "equal" => 0xbb,
         "minus" | "-" => 0xbd,
         "," | "comma" => 0xbc,
         "." | "period" => 0xbe,

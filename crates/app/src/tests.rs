@@ -104,10 +104,17 @@ fn entry(id: u64, title: &str, detail: Option<&str>, status: Status, count: u32)
     let time = chrono::DateTime::parse_from_rfc3339("2026-12-24T19:42:00-06:00")
         .unwrap()
         .into();
+    let icon = match title.split(' ').next() {
+        Some("Hi!") => Icon::Message,
+        Some("Restart" | "Print") => Icon::Command,
+        Some("Edit") => Icon::File,
+        _ if title.ends_with("screen") => Icon::Screen,
+        _ => Icon::Look,
+    };
     Entry {
         id,
         time,
-        icon: Icon::Look,
+        icon,
         title: title.into(),
         detail: detail.map(Into::into),
         status,
@@ -159,6 +166,10 @@ fn busy() -> View {
 }
 
 fn open(view: View) -> (Harness<'static, App<Fake>>, Fake) {
+    open_with(view, true)
+}
+
+fn open_with(view: View, motion: bool) -> (Harness<'static, App<Fake>>, Fake) {
     let fake = Fake {
         view: Rc::new(RefCell::new(view)),
         did: Rc::default(),
@@ -166,11 +177,11 @@ fn open(view: View) -> (Harness<'static, App<Fake>>, Fake) {
     };
     let backend = fake.clone();
     let mut harness = Harness::builder()
-        .with_size(egui::vec2(440.0, 600.0))
+        .with_size(egui::vec2(440.0, 620.0))
         .with_pixels_per_point(1.5)
-        .with_theme(egui::Theme::Light)
+        .with_theme(egui::Theme::Dark)
         .wgpu()
-        .build_eframe(move |creation| App::new(&creation.egui_ctx, backend));
+        .build_eframe(move |creation| App::new(&creation.egui_ctx, backend, motion));
     harness.run_steps(40);
     (harness, fake)
 }
@@ -234,6 +245,7 @@ fn letting_someone_in_takes_one_deliberate_click() {
         number: "4821".into(),
     }));
     click(&mut harness, "Allow");
+    harness.event(egui::Event::PointerGone);
     assert!(
         fake.did.borrow().is_empty(),
         "a click right as the prompt appears does nothing"
@@ -276,6 +288,7 @@ fn a_prompt_shows_exactly_what_will_run() {
         why: Some("Restart the part of Windows that handles printing".into()),
         kind: Kind::Commands,
         always: None,
+        lasting: true,
     };
     let (mut harness, fake) = open(View {
         prompt: Some(Prompt { id: 7, ask }),
@@ -301,7 +314,8 @@ fn a_risky_prompt_offers_no_yes_to_all() {
         detail: Some("Start-Process .\\driver-setup.exe -ArgumentList '/quiet' -Wait".into()),
         why: Some("The driver on this PC is from 2019 and no longer works.".into()),
         kind: Kind::Commands,
-        always: Some("It uses administrator rights."),
+        always: Some("It can restart or turn off this PC."),
+        lasting: false,
     };
     let (mut harness, _) = open(View {
         prompt: Some(Prompt { id: 8, ask }),
@@ -311,7 +325,28 @@ fn a_risky_prompt_offers_no_yes_to_all() {
     wait_until_armed(&mut harness);
     save(&mut harness, "5-risky");
     assert!(harness.query_by_label("Yes to all commands").is_none());
-    harness.get_by_label("It uses administrator rights.");
+    harness.get_by_label("It can restart or turn off this PC.");
+}
+
+#[test]
+fn one_yes_can_cover_a_whole_session() {
+    let ask = Ask::Approve {
+        title: "Update the graphics driver".into(),
+        detail: Some("pnputil /add-driver nv.inf /install".into()),
+        why: None,
+        kind: Kind::Commands,
+        always: Some("It uses administrator rights."),
+        lasting: true,
+    };
+    let (mut harness, fake) = open(View {
+        prompt: Some(Prompt { id: 3, ask }),
+        waiting_prompts: 1,
+        ..busy()
+    });
+    wait_until_armed(&mut harness);
+    save(&mut harness, "17-lasting");
+    click(&mut harness, "Yes, and do not ask about this again");
+    assert_eq!(fake.did.borrow()[..], [Did::Answer(3, Answer::YesToAll)]);
 }
 
 #[test]
@@ -322,6 +357,7 @@ fn the_mouse_is_asked_about_once_in_plain_words() {
         why: None,
         kind: Kind::Control,
         always: None,
+        lasting: false,
     };
     let (mut harness, _) = open(View {
         prompt: Some(Prompt { id: 5, ask }),
@@ -348,7 +384,7 @@ fn a_question_with_many_answers_stays_readable() {
     });
     save(&mut harness, "13-many");
     let question = harness.get_by_label("Which of these is yours?").rect();
-    assert!(question.top() > 118.0 && question.bottom() < 300.0, "{question:?}");
+    assert!(question.top() > 60.0 && question.bottom() < 300.0, "{question:?}");
 }
 
 #[test]
@@ -431,6 +467,7 @@ fn a_real_mouse_can_answer_one_prompt_after_another() {
         why: Some("Check administrator rights".into()),
         kind,
         always,
+        lasting: false,
     };
     let first = Prompt {
         id: 1,
@@ -491,14 +528,47 @@ fn the_buttons_turn_on_by_themselves() {
         why: None,
         kind: Kind::Files,
         always: None,
+        lasting: false,
     };
-    let (mut harness, _) = open(View {
-        prompt: Some(Prompt { id: 1, ask }),
-        waiting_prompts: 1,
-        ..busy()
-    });
+    // Without the snow, which asks for that all the time.
+    let (mut harness, _) = open_with(
+        View {
+            prompt: Some(Prompt { id: 1, ask }),
+            waiting_prompts: 1,
+            ..busy()
+        },
+        false,
+    );
     // While they are off, the window asks to be drawn again soon.
     harness.step();
     let next = harness.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay;
     assert!(next <= Duration::from_millis(100), "{next:?}");
+}
+
+#[test]
+fn he_comes_with_claude_and_covers_no_words() {
+    let (mut harness, fake) = open(view(Phase::Knocking {
+        name: "Sam".into(),
+        number: "4821".into(),
+    }));
+    harness.run_steps(160);
+    save(&mut harness, "15-knock");
+    let dock = |harness: &Harness<'static, App<Fake>>, label: &str| {
+        let line = harness.get_by_label(label).rect().center().y;
+        egui::Rect::from_min_size(egui::pos2(8.0, line - 20.5), egui::vec2(424.0, 300.0))
+    };
+    let number = harness.get_by_label("4821").rect();
+    let place = harness
+        .state()
+        .stage()
+        .standing(dock(&harness, "Nobody is connected yet."));
+    assert!(
+        place.is_some_and(|p| !p.intersects(number)),
+        "{place:?} covers {number:?}"
+    );
+    *fake.view.borrow_mut() = busy();
+    harness.run_steps(200);
+    save(&mut harness, "16-together");
+    let place = harness.state().stage().standing(dock(&harness, "Sam is connected"));
+    assert!(place.is_some(), "he is there while Claude works");
 }

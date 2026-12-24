@@ -11,10 +11,12 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::sync::mpsc;
 
+use crate::effect::Effect;
 use crate::fail::{Fail, Result};
 use crate::journal::Journal;
+use crate::risk::{self, Reason, Topic};
 use crate::shell::{Shell, Wish};
-use crate::{desktop, look, paths, risk};
+use crate::{desktop, look, paths};
 
 pub struct Success {
     pub data: Value,
@@ -50,8 +52,10 @@ impl Success {
 /// A request whose paths are absolute and allowed.
 pub struct Plan {
     pub request: Request,
-    /// Why this must be confirmed every time, judged from what is on disk.
-    pub always: Option<&'static str>,
+    /// What a command would do. `None` when it could not be read.
+    pub effect: Option<Effect>,
+    /// Something the friend should know, judged from what is on disk.
+    pub found: Option<Reason>,
 }
 
 /// Resolves every path and refuses the ones Deskside never opens.
@@ -98,12 +102,23 @@ pub fn plan(mut request: Request, cwd: &Path) -> Result<Plan> {
         }
         _ => {}
     }
-    let always = weigh(&request)?;
-    Ok(Plan { request, always })
+    let found = weigh(&request)?;
+    let effect = match &request {
+        Request::RunCommand { command, .. } => crate::inspect::read(command).map(|reading| crate::effect::of(&reading)),
+        _ => None,
+    };
+    Ok(Plan { request, effect, found })
 }
 
 /// Looks at what a file change would really touch.
-fn weigh(request: &Request) -> Result<Option<&'static str>> {
+fn weigh(request: &Request) -> Result<Option<Reason>> {
+    // Deskside keeps a copy, so these can be undone.
+    let folder = |text| Reason {
+        text,
+        topic: Topic::Folders,
+        serious: false,
+        can_last: true,
+    };
     let place = |path: &str| {
         risk::risky_place(path).or_else(|| risk::risky_place(&paths::real(Path::new(path)).to_string_lossy()))
     };
@@ -112,14 +127,14 @@ fn weigh(request: &Request) -> Result<Option<&'static str>> {
             place(path)
         }
         Request::Delete { path } => {
-            place(path).or_else(|| Path::new(path).is_dir().then_some("It deletes a whole folder."))
+            place(path).or_else(|| Path::new(path).is_dir().then_some(folder("It deletes a whole folder.")))
         }
         Request::Move { from, to, overwrite } => {
             guard_inside(Path::new(from), Path::new(to))?;
             let replaces_folder = *overwrite && Path::new(to).is_dir();
             place(from)
                 .or_else(|| place(to))
-                .or_else(|| replaces_folder.then_some("It replaces a whole folder."))
+                .or_else(|| replaces_folder.then_some(folder("It replaces a whole folder.")))
         }
         Request::Copy { from, to, .. } => {
             guard_inside(Path::new(from), Path::new(to))?;
@@ -258,7 +273,11 @@ pub fn look(request: &Request, slow: bool) -> Option<Result<Success>> {
             max_edge,
             region,
             live,
+            settled,
         } => {
+            if *settled {
+                desktop::settle();
+            }
             let target = desktop::Target {
                 display: *display,
                 window: *window,
@@ -464,34 +483,20 @@ pub fn mark_from_internet(path: &Path) {
     }
 }
 
-/// Runs one command through the normal Windows administrator prompt.
+/// Runs one command with administrator rights. Windows asks the first time.
 #[cfg(windows)]
 pub fn run_as_admin(
+    keeper: &crate::admin::Keeper,
     command: &str,
     folder: &Path,
     timeout: Option<u64>,
     stop: &(dyn Fn() -> bool + Sync),
     progress: impl FnMut(String),
 ) -> Result<Success> {
-    crate::admin::run(
-        command,
-        folder,
-        Duration::from_secs(timeout.unwrap_or(300).clamp(5, 3_600)),
-        stop,
-        progress,
-    )
-    .map(|(text, code)| Success::json(json!({ "text": text, "exit_code": code })))
-}
-
-#[cfg(not(windows))]
-pub fn run_as_admin(
-    _: &str,
-    _: &Path,
-    _: Option<u64>,
-    _: &(dyn Fn() -> bool + Sync),
-    _: impl FnMut(String),
-) -> Result<Success> {
-    Err(Fail::error("administrator commands only work on Windows"))
+    let limit = Duration::from_secs(timeout.unwrap_or(300).clamp(5, 3_600));
+    keeper
+        .run(command, folder, limit, stop, progress)
+        .map(|(text, code)| Success::json(json!({ "text": text, "exit_code": code })))
 }
 
 pub fn system_info(shell: &Shell) -> Result<Success> {
@@ -625,11 +630,11 @@ mod tests {
         let folder = Request::Delete {
             path: dir.path().to_string_lossy().into_owned(),
         };
-        assert!(plan(folder, dir.path()).unwrap().always.is_some());
+        assert!(plan(folder, dir.path()).unwrap().found.is_some());
         assert!(
             plan(Request::Delete { path: "a.txt".into() }, dir.path())
                 .unwrap()
-                .always
+                .found
                 .is_none()
         );
     }

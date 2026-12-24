@@ -41,7 +41,7 @@ They need no account, no installation, no settings and no Claude subscription.
 
 - **Commands.** PowerShell with a folder that carries over between calls, background jobs, and administrator commands through the normal Windows prompt.
 - **Files.** Read, write, edit, search, move, copy, delete and download. Edits keep a file's encoding and line endings. Every file change can be undone.
-- **Screen.** Screenshots on any monitor, zoom, mouse, keyboard, and direct use of buttons and fields in most apps.
+- **Screen, mouse and keyboard.** Claude's own computer use, on your friend's PC: it looks, clicks, types, drags, scrolls and holds keys in any app, several actions in one go. Your friend sees the mouse move, with a small companion running next to it, and takes over by touching it.
 - **People.** Short messages to your friend, and questions they answer by clicking a button.
 
 It is not built for any particular kind of problem. Whatever your friend could do at the keyboard, Claude can attempt.
@@ -50,11 +50,11 @@ It is not built for any particular kind of problem. Whatever your friend could d
 
 They choose how much Claude may do, and can change it at any time:
 
-- **Ask me before each change** (the default). Looking is free; anything else needs a click. The mouse and keyboard need one Yes, and Claude can then click and type by itself until your friend turns that off.
-- **Let Claude work.** Ordinary changes go ahead. Risky ones still ask.
+- **Ask me before each change** (the default). Looking is free; anything else needs a click, and one click can cover all changes of a kind. The mouse and keyboard need one Yes, and Claude can then click and type by itself until your friend turns that off.
+- **Let Claude work.** Changes, software and settings go ahead, and so do the mouse and keyboard. Only serious things ask.
 - **Just look.** Nothing can be changed.
 
-In every mode Deskside asks before using administrator rights, deleting whole folders or sending a file away, and before commands that look like they install software, change security settings or start-up programs, or restart the PC. The known places of saved passwords, keys and wallets are off limits to the file tools. When your friend touches the mouse, Claude waits.
+In every mode Deskside asks before Claude uses administrator rights (once per session, like Windows itself), and before commands that would delete whole folders, erase a disk, restart the PC, change security settings, accounts, backups or what starts by itself, touch saved passwords, send files away, or run code that Deskside cannot read. PowerShell's own parser tells it what a command contains. The known places of saved passwords, keys and wallets are off limits to the file tools. When your friend touches the mouse, Claude waits.
 
 ## It only goes one way
 

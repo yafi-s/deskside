@@ -5,55 +5,60 @@
 <title>Deskside: let someone you trust fix your PC</title>
 <meta name="description" content="Open one small program, send five words to the person helping you, and watch while they fix your PC.">
 <link rel="icon" href="icon.png">
+<meta name="theme-color" content="#1b1b1a">
 <style>
-  @font-face { font-family: Atkinson; src: url(AtkinsonHyperlegibleNext.ttf); font-weight: 200 800; font-display: swap; }
-  :root { --wall: #26344f; --lit: #34476b; --lamp: #ffc94a; --desk: #e8edf4; --paper: #fff; --ink: #1a2438; --soft: #52607a; --edge: #c3cddc; --blue: #234fb5; }
+  @font-face { font-family: Newsreader; src: url(Newsreader.woff2) format("woff2"); font-weight: 200 800; font-display: swap; }
+  @font-face { font-family: Figtree; src: url(Figtree.woff2) format("woff2"); font-weight: 300 900; font-display: swap; }
+  :root { color-scheme: dark; --night: #1b1b1a; --dock: #272725; --card: #30302e; --line: #42413d; --ivory: #f5f3ec; --soft: #b9b6ac; --clay: #d97757; }
   * { box-sizing: border-box; }
-  body { margin: 0; background: var(--desk); color: var(--ink); font: 400 1.2rem/1.55 Atkinson, "Segoe UI", system-ui, sans-serif; }
-  .in { max-width: 58rem; margin: 0 auto; padding: 0 1.5rem; }
-  header { position: relative; overflow: hidden; background: var(--lit); color: #fff; }
-  header .in { position: relative; min-height: 31rem; padding-top: 4.5rem; padding-bottom: 4rem; }
-  .scene { position: absolute; right: max(0rem, calc(50% - 40rem)); bottom: 0; height: 100%; aspect-ratio: 15 / 7; }
-  h1 { font-size: clamp(2.5rem, 6.5vw, 4rem); line-height: 1.06; letter-spacing: -.02em; font-weight: 700; margin: 0 0 1.1rem; max-width: 11em; text-wrap: balance; }
-  header p { max-width: 30rem; margin: 0 0 1.8rem; font-size: 1.3rem; }
-  .get { display: inline-block; background: var(--lamp); color: var(--ink); font-weight: 700; font-size: 1.3rem; text-decoration: none; padding: .85rem 1.6rem; border-radius: 9px; }
-  .get:hover { background: #ffd873; }
-  :focus-visible { outline: 3px solid var(--blue); outline-offset: 3px; }
-  header :focus-visible { outline-color: #fff; }
-  .small { font-size: 1rem; margin-top: .9rem; color: #dbe4f3; }
-  main.in { padding-top: 3.5rem; padding-bottom: 1rem; }
-  h2 { font-size: 1.8rem; line-height: 1.2; letter-spacing: -.01em; margin: 0 0 1.2rem; }
-  section { margin-bottom: 3.8rem; }
+  body { margin: 0; background: var(--night); color: var(--ivory); font: 400 1.15rem/1.6 Figtree, "Segoe UI", system-ui, sans-serif; overflow-x: clip; }
+  .in { max-width: 62rem; margin: 0 auto; padding: 0 1.5rem; }
+  header { position: relative; padding: 5.5rem 0 4.5rem; }
+  #sky { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+  header .in { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 20rem; gap: 4rem; align-items: center; }
+  h1 { font: 400 clamp(2.7rem, 7vw, 4.6rem)/1.06 Newsreader, Georgia, serif; letter-spacing: -.02em; margin: 0 0 1.2rem; max-width: 12em; text-wrap: balance; }
+  header p { max-width: 34rem; margin: 0; font-size: 1.25rem; color: var(--soft); }
+  .look { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 30px 60px -20px #000c; }
+  .dock { max-width: 31rem; margin-top: 7rem; padding: 0 4px 4px; border: 1px solid #3a3936; border-radius: 24px; background: var(--dock); }
+  .dock p { display: flex; align-items: center; gap: .7rem; height: 3.1rem; padding: 0 1.1rem; font-size: 1rem; color: var(--ivory); font-weight: 600; }
+  .dock div { padding: 1.1rem; border: 1px solid var(--line); border-radius: 20px; background: var(--card); }
+  .get { display: block; background: var(--ivory); color: var(--night); font-weight: 600; font-size: 1.25rem; text-align: center; text-decoration: none; padding: .95rem 1.4rem; border-radius: 14px; }
+  .get:hover { background: #d9d6cc; }
+  .dock small { display: block; margin-top: .8rem; font-size: 1rem; color: var(--soft); text-align: center; }
+  :focus-visible { outline: 3px solid var(--ivory); outline-offset: 3px; border-radius: 6px; }
+  main.in { padding-top: 1.5rem; padding-bottom: 1rem; }
+  h2 { font: 400 2.1rem/1.2 Newsreader, Georgia, serif; letter-spacing: -.01em; margin: 0 0 1.2rem; }
+  section { margin-bottom: 4.5rem; }
   .steps { list-style: none; counter-reset: n; margin: 0; padding: 0; }
-  .steps li { counter-increment: n; display: grid; grid-template-columns: 3rem 1fr; padding: 1.15rem 0; border-top: 1px solid var(--edge); max-width: 44rem; }
-  .steps li::before { content: counter(n); font-weight: 700; font-size: 1.8rem; line-height: 1.15; color: var(--blue); }
-  .steps strong { display: block; }
+  .steps li { counter-increment: n; display: grid; grid-template-columns: 3.2rem 1fr; padding: 1.2rem 0; border-top: 1px solid var(--line); max-width: 46rem; color: var(--soft); }
+  .steps li::before { content: counter(n); font: 400 2.1rem/1.05 Newsreader, Georgia, serif; color: var(--clay); }
+  .steps strong { display: block; color: var(--ivory); font-weight: 600; }
   .blocked { display: grid; grid-template-columns: 1fr 17rem; gap: 2.5rem; align-items: start; }
+  .blocked strong { color: var(--ivory); }
   .window { background: #0063b1; color: #fff; padding: 1.2rem 1.3rem 1rem; font: 400 .92rem/1.45 "Segoe UI", system-ui, sans-serif; }
   .window b { display: block; font-size: 1.15rem; font-weight: 400; margin-bottom: .5rem; }
   .window u { display: block; margin-top: .5rem; }
   .window i { display: block; width: max-content; margin: 3.2rem 0 0 auto; padding: .3rem 1rem; background: #fff; color: #000; font-style: normal; font-weight: 600; }
-  .warn { background: var(--paper); border-left: 7px solid #c02f27; padding: 1.4rem 1.6rem; max-width: 44rem; }
-  .warn h2 { font-size: 1.4rem; margin-bottom: .5rem; }
+  .warn { background: var(--ivory); color: var(--night); border-radius: 20px; padding: 1.6rem 1.8rem; max-width: 46rem; }
+  .warn h2 { font-size: 1.7rem; margin-bottom: .4rem; }
   .warn p { margin: 0; }
-  p { max-width: 42rem; }
-  footer { border-top: 1px solid var(--edge); padding: 1.6rem 0 3rem; font-size: 1rem; color: var(--soft); }
-  a { color: var(--blue); }
-  @media (max-width: 46rem) { .blocked { grid-template-columns: 1fr; gap: 1.2rem; } header .in { min-height: 0; padding-top: 3rem; padding-bottom: 15rem; } .scene { height: 14rem; right: -1rem; } }
+  main p { max-width: 42rem; }
+  main section:not(.warn) p { color: var(--soft); }
+  footer { border-top: 1px solid var(--line); padding: 1.6rem 0 3rem; font-size: 1rem; color: var(--soft); }
+  a { color: var(--ivory); }
+  @media (max-width: 46rem) { .blocked { grid-template-columns: 1fr; gap: 1.2rem; } header { padding: 3rem 0; } .dock { margin-top: 5rem; } }
+  @media (max-width: 60rem) { header .in { grid-template-columns: minmax(0, 1fr); gap: 3rem; } .look { max-width: 20rem; } }
 </style>
 <header>
-  <svg class="scene" viewBox="0 0 1200 560" aria-hidden="true">
-    <defs><linearGradient id="light" x1=".88" y1="0" x2="0" y2=".55"><stop offset="0" stop-color="#ffc94a" stop-opacity=".62"/><stop offset="1" stop-color="#ffc94a" stop-opacity="0"/></linearGradient></defs>
-    <path d="M924 292 L1016 382 L1080 560 L40 560 L40 520 Z" fill="url(#light)"/>
-    <circle cx="975" cy="326" r="34" fill="#ffc94a"/>
-    <g stroke="#f4f6fa" stroke-width="13" stroke-linecap="round" fill="none"><path d="M1112 548 L1160 392 L1030 268"/></g>
-    <path d="M1036 246 L1000 216 L922 290 L1018 384 Z" fill="#f4f6fa"/><circle cx="1026" cy="254" r="24" fill="#f4f6fa"/><circle cx="1160" cy="392" r="15" fill="#f4f6fa"/><rect x="1040" y="542" width="150" height="18" rx="7" fill="#f4f6fa"/>
-  </svg>
-  <div class="in">
+  <canvas id="sky" aria-hidden="true"></canvas>
+  <div class="in"><div>
     <h1>Let someone you trust fix your PC</h1>
     <p>Open one small program and send five words to the person helping you. You watch everything, and one click ends it.</p>
-    <a class="get" href="https://github.com/yafi-s/deskside/releases/latest/download/Deskside.exe">Download Deskside</a>
-    <p class="small">For Windows 10 and 11. Free. Nothing gets installed.</p>
+    <div class="dock" id="dock">
+      <p><svg width="34" height="18" viewBox="0 0 30 16" aria-hidden="true"><rect x="1" y="1" width="14" height="14" rx="4" fill="#f5f3ec"/><path d="M15 8h6" stroke="#f5f3ec" stroke-width="2"/><circle cx="24.5" cy="8" r="5" fill="#d97757"/></svg>For Windows 10 and 11</p>
+      <div><a class="get" href="https://github.com/yafi-s/deskside/releases/latest/download/Deskside.exe">Download Deskside</a><small>Free. Nothing gets installed.</small></div>
+    </div></div>
+    <img class="look" src="window.png" width="660" height="930" alt="The Deskside window: five words to send, a button to copy them, and a line that says nobody is connected.">
   </div>
 </header>
 <main class="in">
@@ -63,7 +68,7 @@
       <li><div><strong>Open the file you downloaded</strong> It is called Deskside and is in your Downloads folder.</div></li>
       <li><div><strong>Send the five words</strong> Click "Copy the words" and paste them in your chat with the person helping you, or read them out.</div></li>
       <li><div><strong>Click Allow</strong> You will see your helper's name and a number. Check that they see the same number.</div></li>
-      <li><div><strong>Watch, or go make a coffee</strong> Every step is listed. The red Stop button ends it, and so does closing the window.</div></li>
+      <li><div><strong>Watch, or go make a coffee</strong> Every step is listed. The Stop button ends it, and so does closing the window.</div></li>
     </ol>
   </section>
   <section class="blocked">
@@ -85,4 +90,51 @@
   </section>
 </main>
 <footer><div class="in">Are you the helper? <a href="https://github.com/yafi-s/deskside">Set up your side and read how it works</a>. Deskside is open source and not made by Anthropic.</div></footer>
+<script>
+// Snow that settles on the box with the button. Only for looks: without it, everything still works.
+{
+  const sky = document.getElementById("sky"), dock = document.getElementById("dock"), g = sky.getContext("2d");
+  const still = matchMedia("(prefers-reduced-motion: reduce)");
+  let W, H, box, snow = [], flakes = [], last = 0, seen = true;
+  const hill = (x, at, wide, tall) => tall * Math.exp(-(((x - at) / wide) ** 2));
+  const fit = () => {
+    const s = sky.getBoundingClientRect(), d = dock.getBoundingClientRect(), k = devicePixelRatio || 1;
+    W = s.width; H = s.height; box = { x: d.left - s.left, y: d.top - s.top, w: d.width };
+    sky.width = W * k; sky.height = H * k; g.setTransform(k, 0, 0, k, 0, 0);
+    const n = Math.ceil(box.w / 2) + 1;
+    if (snow.length !== n) snow = Array.from({ length: n }, (_, i) => 4 + hill(i * 2, 30, 24, 14) + hill(i * 2, 78, 18, 6) + hill(i * 2, box.w * .6, 60, 5) + hill(i * 2, box.w - 38, 24, 9));
+    const many = Math.min(130, Math.round(W * H / 7000));
+    while (flakes.length < many) flakes.push({ x: Math.random() * W, y: Math.random() * H, r: Math.random() < .22 ? 2 : .7 + Math.random() * .8, v: 15 + Math.random() * 24, p: Math.random() * 6 });
+    flakes.length = many;
+  };
+  const edge = x => { const d = Math.max(0, Math.min(x, box.w - x)); return d < 24 ? 24 - Math.sqrt(576 - (24 - d) ** 2) : 0; };
+  const deep = x => (snow[Math.round(x / 2)] || 0) * Math.min(1, Math.sqrt(Math.max(0, Math.min(x, box.w - x)) / 10));
+  const draw = () => {
+    g.clearRect(0, 0, W, H); g.fillStyle = "#eceae3";
+    for (const f of flakes) { g.globalAlpha = f.r > 1.8 ? .4 : .28; g.beginPath(); g.arc(f.x, f.y, f.r, 0, 7); g.fill(); }
+    g.globalAlpha = 1; g.beginPath(); g.moveTo(box.x + 3, box.y + edge(3) + 1);
+    for (let x = 3; x <= box.w - 3; x += 3) g.lineTo(box.x + x, box.y + edge(x) - deep(x));
+    for (let x = box.w - 3; x >= 3; x -= 3) g.lineTo(box.x + x, box.y + edge(x) + 1);
+    g.fill();
+  };
+  const step = now => {
+    requestAnimationFrame(step);
+    if (!seen || still.matches || now - last < 30) return;
+    const dt = Math.min(.05, (now - last) / 1000); last = now;
+    for (const f of flakes) {
+      f.y += f.v * dt; f.x = (f.x + Math.sin(now / 1200 + f.p) * 8 * dt + W) % W;
+      const x = f.x - box.x, on = x > 4 && x < box.w - 4 && f.y < box.y + 30;
+      if (on && f.y > box.y + edge(x) - deep(x)) { for (let i = -3; i <= 3; i++) { const c = Math.round(x / 2) + i; if (snow[c] != null) snow[c] += f.r * .1 * (4 - Math.abs(i)); } f.y = -5; f.x = Math.random() * W; }
+      if (f.y > H + 4) { f.y = -5; f.x = Math.random() * W; }
+    }
+    let sum = 0;
+    for (let i = 1; i < snow.length; i++) { sum += snow[i]; const d = snow[i - 1] - snow[i]; if (Math.abs(d) > .8) { const m = (Math.abs(d) - .8) * .25 * Math.sign(d); snow[i - 1] -= m; snow[i] += m; } }
+    if (sum / snow.length > 10) snow = snow.map(h => h * .999);
+    draw();
+  };
+  fit(); draw(); addEventListener("resize", () => { fit(); draw(); }); document.fonts?.ready.then(() => { fit(); draw(); });
+  new IntersectionObserver(([e]) => { seen = e.isIntersecting; }).observe(sky);
+  requestAnimationFrame(step);
+}
+</script>
 </html>

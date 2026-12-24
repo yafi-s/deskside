@@ -140,7 +140,10 @@ pub enum Ask {
         why: Option<String>,
         kind: Kind,
         /// Set when "yes to all" is not on offer, with the reason.
+        /// What is special about it.
         always: Option<&'static str>,
+        /// Whether a yes may cover the rest of the session.
+        lasting: bool,
     },
     Question {
         text: String,
@@ -202,6 +205,9 @@ struct Session {
     /// How often someone with the right code connected without being let in.
     guesses: AtomicUsize,
     shell: Shell,
+    /// Administrator rights, once the friend has given them.
+    #[cfg(windows)]
+    admin: crate::admin::Keeper,
     /// Only one Allow prompt at a time.
     door: Arc<tokio::sync::Mutex<()>>,
     guest: Mutex<Option<Guest>>,
@@ -283,12 +289,15 @@ impl Engine {
 
     /// Lets the waiting helper in.
     pub fn allow(&self, mode: Mode) {
+        // So that the first command does not have to wait for it.
+        crate::inspect::warm_up();
         let mut state = self.inner.lock();
         // A new helper starts without anything an earlier one was allowed.
         state.grants.clear();
         state.access = Access {
             mode,
-            control: false,
+            // The words next to this choice say that it includes them.
+            control: mode == Mode::LetClaudeWork,
             ..state.access
         };
         let access = state.access;
@@ -317,8 +326,11 @@ impl Engine {
 
     /// Changes what is allowed from now on. Earlier "yes to all" answers are
     /// forgotten.
-    pub fn set_access(&self, access: Access) {
+    pub fn set_access(&self, mut access: Access) {
         let mut state = self.inner.lock();
+        if access.mode == Mode::LetClaudeWork && state.access.mode != access.mode {
+            access.control = true;
+        }
         state.access = access;
         state.grants.clear();
         drop(state);
@@ -560,6 +572,8 @@ async fn one_code(inner: &Arc<Inner>) {
         stop: Stop::default(),
         guesses: AtomicUsize::new(0),
         shell: Shell::new(inner.options.start_dir.clone()),
+        #[cfg(windows)]
+        admin: crate::admin::Keeper::default(),
         door: Arc::default(),
         guest: Mutex::new(None),
     });
@@ -980,6 +994,8 @@ impl Session {
     fn farewell(&self, name: &str) {
         *self.guest() = None;
         self.shell.stop_all();
+        #[cfg(windows)]
+        self.admin.close();
         self.inner.set(|s| {
             s.phase = Phase::Left { name: name.to_owned() };
             s.link = None;
@@ -1083,12 +1099,12 @@ impl Session {
         fate: Arc<Fate>,
         ticket: Option<&Ticket>,
     ) -> Result<Success> {
-        let verdict = |s: &State| risk::judge(&plan.request, s.access, &s.grants, plan.always);
+        let verdict = |s: &State| risk::judge(&plan.request, s.access, &s.grants, plan.effect, plan.found);
         let first = verdict(&self.inner.lock());
         match first {
             Verdict::Run => {}
             Verdict::Refuse(fail) => return Err(fail),
-            Verdict::Ask { kind, always } => {
+            Verdict::Ask { kind, always, lasting } => {
                 if let Some(ticket) = ticket {
                     ticket.set(Status::Waiting);
                 }
@@ -1114,12 +1130,14 @@ impl Session {
                     why: act::reason(&plan.request),
                     kind,
                     always,
+                    lasting: lasting.is_some(),
                 };
                 match self.ask(ask).await? {
                     Answer::Yes | Answer::YesToAll if control => self.inner.set(|s| s.access.control = true),
                     Answer::Yes | Answer::Choice(_) => {}
-                    Answer::YesToAll if always.is_none() => self.inner.set(|s| s.grants.allow(kind)),
-                    Answer::YesToAll => {}
+                    Answer::YesToAll => self
+                        .inner
+                        .set(|s| lasting.into_iter().for_each(|topic| s.grants.allow(topic))),
                     Answer::No => return Err(Fail::new(FailKind::Declined, "your friend said no to this")),
                 }
                 // The friend may have switched to "Just look" in the meantime.
@@ -1230,8 +1248,14 @@ impl Session {
                 ..
             } => {
                 let folder = cwd.map(PathBuf::from);
+                #[cfg(not(windows))]
+                if admin {
+                    return Err(Fail::error("administrator commands only work on Windows"));
+                }
+                #[cfg(windows)]
                 if admin {
                     return act::run_as_admin(
+                        &self.admin,
                         &command,
                         &folder.unwrap_or_else(|| self.shell.cwd()),
                         timeout_secs,

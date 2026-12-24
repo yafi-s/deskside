@@ -2,6 +2,7 @@
 
 mod bridge;
 mod claude;
+mod computer;
 #[cfg(all(test, windows))]
 mod end_to_end;
 mod folder;

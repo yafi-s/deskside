@@ -17,11 +17,11 @@ fn page(entries: &[Entry], changes: &[String]) -> String {
     let mut out = String::from(
         "<!doctype html><html lang=en><meta charset=utf-8><meta http-equiv=Content-Security-Policy content=\"default-src 'none'; style-src 'unsafe-inline'\">\
          <meta name=viewport content=\"width=device-width\"><title>What happened on this PC</title><style>\
-         body{font:16px/1.5 'Segoe UI',system-ui,sans-serif;max-width:46rem;margin:3rem auto;padding:0 1rem;color:#1d2b2a;background:#f6f8f6}\
-         h1{font-size:1.8rem}h2{font-size:1.15rem;margin-top:2.2rem}ol,ul{padding:0;list-style:none}\
-         li{padding:.6rem 0;border-top:1px solid #d9e0dc}time{color:#5c6b68;margin-right:.75rem;font-variant-numeric:tabular-nums}\
-         pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#e9eeeb;padding:.6rem .8rem;border-radius:6px;font:13px/1.45 Consolas,monospace}\
-         .bad{color:#a3341f}</style><h1>What happened on this PC</h1>",
+         body{font:16px/1.55 'Segoe UI Variable Text','Segoe UI',system-ui,sans-serif;max-width:46rem;margin:3.5rem auto;padding:0 1.2rem;color:#f5f3ec;background:#1b1b1a}\
+         h1,h2{font-family:Georgia,ui-serif,serif;font-weight:400;line-height:1.2}h1{font-size:2.4rem}h2{font-size:1.5rem;margin-top:2.6rem}ol,ul{padding:0;list-style:none}\
+         li{padding:.6rem 0;border-top:1px solid #42413d}time{color:#b3b0a6;margin-right:.75rem;font-variant-numeric:tabular-nums}\
+         pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#30302e;padding:.6rem .8rem;border-radius:10px;font:13px/1.45 Consolas,monospace}\
+         .bad{color:#f2a082}@media print{body{color:#000;background:#fff}pre{background:#eee}}</style><h1>What happened on this PC</h1>",
     );
     let _ = write!(out, "<h2>Files changed ({})</h2>", changes.len());
     if changes.is_empty() {

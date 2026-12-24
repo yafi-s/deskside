@@ -9,7 +9,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use deskside_core::code::Code;
-use deskside_core::protocol::{Button, InputAction, Request, UiAction};
+use deskside_core::protocol::{InputAction, Request, UiAction};
 use deskside_core::{clean, hex};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation, JsonObject, ListToolsResult,
@@ -23,6 +23,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
+use crate::computer::{self, Step};
 use crate::folder::Folders;
 use crate::link::{Failure, Friend, Stage};
 use crate::picture::{self, Frame, Picture};
@@ -41,6 +42,8 @@ pub struct Tools {
     friend: Friend,
     folders: Folders,
     frame: Arc<Mutex<Option<Frame>>>,
+    /// Where the mouse was last seen or put, in the screen's own pixels.
+    mouse: Arc<Mutex<Option<(i32, i32)>>>,
     live_page: Option<String>,
 }
 
@@ -52,6 +55,7 @@ impl Tools {
             friend,
             folders,
             frame: Arc::default(),
+            mouse: Arc::default(),
             live_page,
         }
     }
@@ -195,7 +199,7 @@ impl Tools {
                 let a: Screenshot = parse(args)?;
                 self.look(a.display, a.window, progress).await
             }
-            "zoom" => self.zoom(parse(args)?, progress).await,
+            "computer" => self.computer(parse(args)?, progress).await,
             "list_windows" => self.list_windows(progress).await,
             "focus_window" => {
                 let a: Window = parse(args)?;
@@ -218,87 +222,6 @@ impl Tools {
                     Request::UiAct {
                         element: a.element,
                         action,
-                    },
-                    a.look,
-                    progress,
-                )
-                .await
-            }
-            "click" => {
-                let a: Click = parse(args)?;
-                let (x, y) = self.point(a.x, a.y)?;
-                let action = InputAction::Click {
-                    x,
-                    y,
-                    button: a.button,
-                    count: a.count.clamp(1, 3),
-                    modifiers: a.modifiers,
-                };
-                self.act(Request::Input { action }, a.look, progress).await
-            }
-            "move_mouse" => {
-                let a: Click = parse(args)?;
-                let (x, y) = self.point(a.x, a.y)?;
-                self.act(
-                    Request::Input {
-                        action: InputAction::Move { x, y },
-                    },
-                    a.look,
-                    progress,
-                )
-                .await
-            }
-            "drag" => {
-                let a: Drag = parse(args)?;
-                let (from, to) = (self.point(a.from_x, a.from_y)?, self.point(a.to_x, a.to_y)?);
-                self.act(
-                    Request::Input {
-                        action: InputAction::Drag {
-                            from: from.into(),
-                            to: to.into(),
-                        },
-                    },
-                    a.look,
-                    progress,
-                )
-                .await
-            }
-            "scroll" => {
-                let a: Scroll = parse(args)?;
-                let (x, y) = self.point(a.x, a.y)?;
-                self.act(
-                    Request::Input {
-                        action: InputAction::Scroll {
-                            x,
-                            y,
-                            down: a.down,
-                            right: a.right,
-                        },
-                    },
-                    a.look,
-                    progress,
-                )
-                .await
-            }
-            "type_text" => {
-                let a: TypeText = parse(args)?;
-                self.act(
-                    Request::Input {
-                        action: InputAction::Type { text: a.text },
-                    },
-                    a.look,
-                    progress,
-                )
-                .await
-            }
-            "press_keys" => {
-                let a: PressKeys = parse(args)?;
-                self.act(
-                    Request::Input {
-                        action: InputAction::Key {
-                            keys: a.keys,
-                            repeat: a.repeat.clamp(1, 100),
-                        },
                     },
                     a.look,
                     progress,
@@ -500,12 +423,24 @@ impl Tools {
 
     /// A screenshot that sets the coordinates for the next clicks.
     async fn look(&self, display: Option<u32>, window: Option<u64>, progress: mpsc::Sender<String>) -> Reply {
+        self.look_settled(display, window, false, progress).await
+    }
+
+    /// With `settled`, waits until the screen has stopped changing.
+    async fn look_settled(
+        &self,
+        display: Option<u32>,
+        window: Option<u64>,
+        settled: bool,
+        progress: mpsc::Sender<String>,
+    ) -> Reply {
         let request = Request::Screenshot {
             display,
             window,
             max_edge: None,
             region: None,
             live: false,
+            settled,
         };
         let answer = self.friend.ask(request, &[], Some(progress)).await.map_err(explain)?;
         let picture = picture::sanitise(&answer.body, false)?;
@@ -529,12 +464,14 @@ impl Tools {
             .flatten()
             .filter_map(Value::as_i64)
             .collect();
-        if let [x, y] = cursor[..]
-            && let Some((x, y)) = i32::try_from(x)
-                .ok()
-                .zip(i32::try_from(y).ok())
-                .and_then(|(x, y)| frame.to_picture(x, y))
-        {
+        let cursor = match cursor[..] {
+            [x, y] => i32::try_from(x).ok().zip(i32::try_from(y).ok()),
+            _ => None,
+        };
+        if cursor.is_some() {
+            *self.mouse.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = cursor;
+        }
+        if let Some((x, y)) = cursor.and_then(|(x, y)| frame.to_picture(x, y)) {
             text.push_str(&format!(" The mouse is at ({x}, {y})."));
         }
         let mut content = vec![ContentBlock::text(text), image(&picture)];
@@ -542,23 +479,104 @@ impl Tools {
         Ok(content)
     }
 
-    async fn zoom(&self, a: Zoom, progress: mpsc::Sender<String>) -> Reply {
-        let (x0, y0) = self.point(a.left.min(a.right), a.top.min(a.bottom))?;
-        let (x1, y1) = self.point(a.left.max(a.right), a.top.max(a.bottom))?;
-        let region = [x0, y0, (x1 - x0).max(8), (y1 - y0).max(8)];
+    async fn zoom(&self, [x0, y0, x1, y1]: [f64; 4], progress: mpsc::Sender<String>) -> Reply {
+        let (left, top) = self.point([x0.min(x1), y0.min(y1)])?;
+        let (right, bottom) = self.point([x0.max(x1), y0.max(y1)])?;
         let request = Request::Screenshot {
             display: None,
             window: None,
             max_edge: None,
-            region: Some(region),
+            region: Some([left, top, (right - left).max(8), (bottom - top).max(8)]),
             live: false,
+            settled: false,
         };
         let answer = self.friend.ask(request, &[], Some(progress)).await.map_err(explain)?;
         let picture = picture::sanitise(&answer.body, false)?;
         Ok(vec![
-            ContentBlock::text("Zoomed in. Coordinates for clicking still refer to the last full screenshot."),
+            ContentBlock::text("Zoomed in. Coordinates still refer to the last full screenshot."),
             image(&picture),
         ])
+    }
+
+    /// Runs several actions and ends with a look at the result.
+    async fn computer(&self, a: Computer, progress: mpsc::Sender<String>) -> Reply {
+        if a.actions.is_empty() || a.actions.len() > computer::MOST {
+            return Err(format!("give between 1 and {} actions", computer::MOST));
+        }
+        let mut content = Vec::new();
+        let mut done: Vec<String> = Vec::new();
+        let mut looked = false;
+        for (index, action) in a.actions.iter().enumerate() {
+            looked = false;
+            let here = *self.mouse.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let result = match computer::plan(action, &|p| self.point(p), here) {
+                Err(problem) => Err(problem),
+                Ok(Step::Wait(time)) => {
+                    tokio::time::sleep(time).await;
+                    Ok(None)
+                }
+                Ok(Step::Look) => {
+                    looked = true;
+                    self.look_settled(None, None, index > 0, progress.clone())
+                        .await
+                        .map(Some)
+                }
+                Ok(Step::Zoom(region)) => {
+                    looked = true;
+                    self.zoom(region, progress.clone()).await.map(Some)
+                }
+                Ok(Step::Where) => {
+                    looked = true;
+                    // The text says where the mouse is; the picture is not wanted.
+                    let look = self.look_settled(None, None, false, progress.clone()).await;
+                    look.map(|mut seen| {
+                        seen.truncate(1);
+                        Some(seen)
+                    })
+                }
+                Ok(Step::Do(inputs)) => self.inputs(inputs, &progress).await.map(|()| None),
+            };
+            let name = computer::NAMES[action.action as usize];
+            match result {
+                Ok(seen) => {
+                    done.push(format!("{}. {name}: ok", index + 1));
+                    content.extend(seen.into_iter().flatten());
+                }
+                // Nothing has happened, so there is nothing to look at.
+                Err(problem) if index == 0 => return Err(format!("{name}: {problem}")),
+                Err(problem) => {
+                    let skipped = a.actions.len() - index - 1;
+                    done.push(format!("{}. {name}: FAILED. {problem}", index + 1));
+                    if skipped > 0 {
+                        done.push(format!("The other {skipped} were not executed, because of this."));
+                    }
+                    looked = false;
+                    break;
+                }
+            }
+        }
+        if !looked {
+            match self.look_settled(None, None, true, progress).await {
+                Ok(picture) => content.extend(picture),
+                Err(error) => done.push(format!("(no screenshot: {error})")),
+            }
+        }
+        content.insert(0, ContentBlock::text(done.join("\n")));
+        Ok(content)
+    }
+
+    async fn inputs(&self, inputs: Vec<InputAction>, progress: &mpsc::Sender<String>) -> Result<(), String> {
+        for action in inputs {
+            let mouse = computer::leaves_mouse(&action);
+            self.friend
+                .ask(Request::Input { action }, &[], Some(progress.clone()))
+                .await
+                .map_err(explain)?;
+            if mouse.is_some() {
+                *self.mouse.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = mouse;
+            }
+        }
+        Ok(())
     }
 
     async fn list_windows(&self, progress: mpsc::Sender<String>) -> Reply {
@@ -594,9 +612,7 @@ impl Tools {
     async fn act(&self, request: Request, look: bool, progress: mpsc::Sender<String>) -> Reply {
         let mut content = self.text(request, progress.clone()).await?;
         if look {
-            // Give the program a moment to react.
-            tokio::time::sleep(Duration::from_millis(650)).await;
-            match self.look(None, None, progress).await {
+            match self.look_settled(None, None, true, progress).await {
                 Ok(picture) => content.extend(picture),
                 Err(error) => content.push(ContentBlock::text(format!("(no screenshot: {error})"))),
             }
@@ -604,7 +620,7 @@ impl Tools {
         Ok(content)
     }
 
-    fn point(&self, x: f64, y: f64) -> Result<(i32, i32), String> {
+    fn point(&self, [x, y]: [f64; 2]) -> Result<(i32, i32), String> {
         let frame = self.frame.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         frame
             .ok_or("take a screenshot first, so the coordinates mean something")?
@@ -679,9 +695,6 @@ fn control_action(a: &UseControl) -> Result<UiAction, String> {
 
 const fn yes() -> bool {
     true
-}
-const fn once() -> u8 {
-    1
 }
 
 #[derive(Deserialize)]
@@ -787,11 +800,8 @@ struct Screenshot {
     window: Option<u64>,
 }
 #[derive(Deserialize)]
-struct Zoom {
-    left: f64,
-    top: f64,
-    right: f64,
-    bottom: f64,
+struct Computer {
+    actions: Vec<computer::Action>,
 }
 #[derive(Deserialize)]
 struct Window {
@@ -816,53 +826,6 @@ struct UseControl {
     element: u32,
     action: ControlAction,
     text: Option<String>,
-    #[serde(default = "yes")]
-    look: bool,
-}
-#[derive(Deserialize)]
-struct Click {
-    x: f64,
-    y: f64,
-    #[serde(default)]
-    button: Button,
-    #[serde(default = "once")]
-    count: u8,
-    #[serde(default)]
-    modifiers: Vec<String>,
-    #[serde(default = "yes")]
-    look: bool,
-}
-#[derive(Deserialize)]
-struct Drag {
-    from_x: f64,
-    from_y: f64,
-    to_x: f64,
-    to_y: f64,
-    #[serde(default = "yes")]
-    look: bool,
-}
-#[derive(Deserialize)]
-struct Scroll {
-    x: f64,
-    y: f64,
-    #[serde(default)]
-    down: i32,
-    #[serde(default)]
-    right: i32,
-    #[serde(default = "yes")]
-    look: bool,
-}
-#[derive(Deserialize)]
-struct TypeText {
-    text: String,
-    #[serde(default = "yes")]
-    look: bool,
-}
-#[derive(Deserialize)]
-struct PressKeys {
-    keys: String,
-    #[serde(default = "once")]
-    repeat: u8,
     #[serde(default = "yes")]
     look: bool,
 }
@@ -902,7 +865,6 @@ fn specs() -> Vec<Spec> {
     let text = |d: &str| json!({ "type": "string", "description": d });
     let number = |d: &str| json!({ "type": "integer", "minimum": 0, "description": d });
     let flag = |d: &str| json!({ "type": "boolean", "description": d });
-    let pixel = json!({ "type": "number", "description": "pixels in the last screenshot" });
     let look = flag("return a screenshot afterwards (default true)");
     let path = text("Full path. ~, %APPDATA%, Desktop\\…, Documents\\… and Downloads\\… also work.");
     let window = number("window number from list_windows; the front window if left out");
@@ -1035,17 +997,17 @@ fn specs() -> Vec<Spec> {
         ),
         (
             "screenshot",
-            "See the friend's screen. Coordinates for click, drag and scroll refer to the latest screenshot.",
+            "See the friend's screen, one monitor or one window. Coordinates for the computer tool refer to the latest screenshot.",
             json!({ "display": number("which monitor, starting at 1"), "window": number("only this window, from list_windows") }),
             &[],
             true,
         ),
         (
-            "zoom",
-            "Look closely at part of the last screenshot, for small text.",
-            json!({ "left": pixel, "top": pixel, "right": pixel, "bottom": pixel }),
-            &["left", "top", "right", "bottom"],
-            true,
+            "computer",
+            computer::DESCRIPTION,
+            computer::properties(),
+            &["actions"],
+            false,
         ),
         (
             "list_windows",
@@ -1073,48 +1035,6 @@ fn specs() -> Vec<Spec> {
             "Operate a control by its number from the last read_window. The friend must type passwords themselves.",
             json!({ "element": number("number from read_window"), "action": { "type": "string", "enum": ["press", "click", "focus", "set_text", "toggle", "select", "expand", "collapse"] }, "text": text("for set_text"), "look": look }),
             &["element", "action"],
-            false,
-        ),
-        (
-            "click",
-            "Click at a point in the last screenshot.",
-            json!({ "x": pixel, "y": pixel, "button": { "type": "string", "enum": ["left", "right", "middle"] }, "count": { "type": "integer", "minimum": 1, "maximum": 3, "description": "2 for a double click" }, "modifiers": { "type": "array", "items": { "type": "string" }, "description": "keys to hold, such as ctrl" }, "look": look }),
-            &["x", "y"],
-            false,
-        ),
-        (
-            "move_mouse",
-            "Move the mouse without clicking, for tooltips and menus.",
-            json!({ "x": pixel, "y": pixel, "look": look }),
-            &["x", "y"],
-            false,
-        ),
-        (
-            "drag",
-            "Drag with the left button.",
-            json!({ "from_x": pixel, "from_y": pixel, "to_x": pixel, "to_y": pixel, "look": look }),
-            &["from_x", "from_y", "to_x", "to_y"],
-            false,
-        ),
-        (
-            "scroll",
-            "Scroll the wheel at a point.",
-            json!({ "x": pixel, "y": pixel, "down": { "type": "integer", "description": "notches down; negative scrolls up" }, "right": { "type": "integer", "description": "notches right" }, "look": look }),
-            &["x", "y"],
-            false,
-        ),
-        (
-            "type_text",
-            "Type text into the focused field.",
-            json!({ "text": text("text to type; line breaks press Enter"), "look": look }),
-            &["text"],
-            false,
-        ),
-        (
-            "press_keys",
-            "Press a key or combination such as enter, ctrl+s or alt+tab.",
-            json!({ "keys": text("keys joined with +"), "repeat": { "type": "integer", "minimum": 1, "maximum": 100 }, "look": look }),
-            &["keys"],
             false,
         ),
         (
@@ -1330,7 +1250,11 @@ mod tests {
         );
         let (progress, _keep) = mpsc::channel(4);
         let error = tools
-            .run("click", json!({ "x": 1, "y": 1 }), progress.clone())
+            .run(
+                "computer",
+                json!({ "actions": [{ "action": "left_click", "coordinate": [1, 1] }] }),
+                progress.clone(),
+            )
             .await
             .unwrap_err();
         assert!(error.contains("screenshot first"), "{error}");

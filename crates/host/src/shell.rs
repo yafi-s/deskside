@@ -380,6 +380,23 @@ impl Running {
     }
 }
 
+/// Windows PowerShell without a window, and without anything else set.
+pub fn hidden_powershell() -> Command {
+    let mut command = if cfg!(windows) {
+        Command::new(system32("WindowsPowerShell\\v1.0\\powershell.exe"))
+    } else {
+        Command::new("pwsh")
+    };
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command.arg("-NoLogo");
+    command
+}
+
 fn powershell(script: &str, cwd: &Path) -> Command {
     let mut command = if cfg!(windows) {
         let mut command = Command::new(system32("WindowsPowerShell\\v1.0\\powershell.exe"));

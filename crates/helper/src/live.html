@@ -4,24 +4,24 @@
 <meta name="viewport" content="width=device-width">
 <title>Live view – Deskside</title>
 <style>
-  :root { color-scheme: dark; --ink: #e9eef7; --dim: #9dabc4; --field: #141c2b; --panel: #1c273b; --line: #2f3e5a; --mark: #ffc94a; }
+  :root { color-scheme: dark; --ink: #f5f3ec; --dim: #b3b0a6; --field: #1b1b1a; --panel: #272725; --card: #30302e; --line: #42413d; --mark: #f2a082; }
   * { box-sizing: border-box; }
-  body { margin: 0; height: 100vh; display: grid; grid-template: auto 1fr / 1fr 21rem; background: var(--field); color: var(--ink); font: 15px/1.45 "Segoe UI", system-ui, sans-serif; }
-  header { grid-column: 1 / -1; display: flex; gap: 1rem; align-items: baseline; padding: .7rem 1.1rem; border-bottom: 1px solid var(--line); }
-  h1 { font-size: 1.05rem; font-weight: 600; margin: 0; }
+  body { margin: 0; height: 100vh; display: grid; grid-template: auto 1fr / 1fr 21rem; background: var(--field); color: var(--ink); font: 15px/1.5 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
+  header { grid-column: 1 / -1; display: flex; gap: 1rem; align-items: baseline; padding: .9rem 1.3rem .5rem; }
+  h1 { font: 400 1.5rem/1.3 Georgia, ui-serif, serif; margin: 0; }
   #link { color: var(--dim); font-variant-numeric: tabular-nums; }
   #fps { margin-left: auto; color: var(--dim); font-variant-numeric: tabular-nums; }
-  main { min-width: 0; min-height: 0; display: grid; place-items: center; padding: 1rem; }
-  img { max-width: 100%; max-height: 100%; border-radius: 4px; }
-  #note { max-width: 32rem; text-align: center; font-size: 1.15rem; }
-  aside { border-left: 1px solid var(--line); background: var(--panel); overflow: auto; }
-  h2 { font-size: .95rem; font-weight: 600; margin: 0; padding: .8rem 1rem .4rem; }
-  ol { list-style: none; margin: 0; padding: 0 1rem 1rem; }
+  main { min-width: 0; min-height: 0; display: grid; place-items: center; padding: .6rem 1.3rem 1.3rem; }
+  img { max-width: 100%; max-height: 100%; border-radius: 10px; box-shadow: 0 0 0 1px var(--line), 0 24px 60px -20px #000; }
+  #note { max-width: 32rem; text-align: center; font: 400 1.35rem/1.45 Georgia, ui-serif, serif; }
+  aside { margin: .3rem .7rem .7rem 0; border: 1px solid var(--line); border-radius: 20px; background: var(--card); overflow: auto; scrollbar-width: thin; }
+  h2 { font-size: .95rem; font-weight: 600; margin: 0; padding: 1rem 1.1rem .6rem; }
+  ol { list-style: none; margin: 0; padding: 0 1.1rem 1rem; }
   li { padding: .5rem 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; white-space: pre-wrap; font: 13px/1.45 Consolas, ui-monospace, monospace; max-height: 9rem; overflow: hidden; }
   li.working { color: var(--mark); }
   li.failed, li.declined, li.cancelled { color: var(--dim); }
   li.failed::after { content: "  did not work"; } li.declined::after { content: "  declined"; } li.cancelled::after { content: "  cancelled"; }
-  @media (max-width: 60rem) { body { grid-template: auto 1fr 14rem / 1fr; } aside { border-left: 0; border-top: 1px solid var(--line); } }
+  @media (max-width: 60rem) { body { grid-template: auto 1fr 14rem / 1fr; } aside { margin: 0 .7rem .7rem; } }
 </style>
 <header><h1 id="title">Connecting</h1><span id="link"></span><span id="fps"></span></header>
 <main><img id="screen" alt="The friend's screen" hidden><p id="note"></p></main>

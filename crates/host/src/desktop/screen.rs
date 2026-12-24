@@ -1,6 +1,6 @@
 //! Screenshots, windows, and opening things.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use deskside_core::protocol::FailKind;
 use image::RgbImage;
@@ -87,6 +87,47 @@ pub fn screenshot(target: &Target, max_edge: Option<u32>) -> Result<Shot> {
         );
     }
     Ok(shot)
+}
+
+/// Waits until the screen has stopped changing after an action, so that a menu
+/// that is still opening is not missed. A video never stops, so there is an
+/// end to it.
+pub fn settle() {
+    const LONGEST: Duration = Duration::from_millis(1_600);
+    let start = Instant::now();
+    std::thread::sleep(Duration::from_millis(140));
+    let Some(monitor) = Monitor::all().ok().and_then(|monitors| {
+        let bounds: Vec<[i32; 4]> = monitors.iter().map(area_of).collect::<Result<_>>().ok()?;
+        let index = foreground_display(&bounds);
+        monitors.into_iter().nth(index)
+    }) else {
+        return;
+    };
+    let mut before: Option<Vec<u8>> = None;
+    while start.elapsed() < LONGEST {
+        let Ok(now) = capture(&monitor).map(|picture| outline(&picture)) else {
+            return;
+        };
+        if before.as_deref().is_some_and(|before| alike(before, &now)) {
+            return;
+        }
+        before = Some(now);
+        std::thread::sleep(Duration::from_millis(90));
+    }
+}
+
+/// The screen as a few hundred average brightnesses.
+fn outline(picture: &RgbImage) -> Vec<u8> {
+    let small = image::imageops::thumbnail(picture, 96, 54);
+    small
+        .pixels()
+        .map(|p| ((u16::from(p[0]) + u16::from(p[1]) + u16::from(p[2])) / 3) as u8)
+        .collect()
+}
+
+/// Small things may keep moving: a blinking cursor, the snow in our window.
+fn alike(a: &[u8], b: &[u8]) -> bool {
+    a.iter().zip(b).filter(|(a, b)| a.abs_diff(**b) > 10).count() <= 8
 }
 
 fn capture_failed(error: xcap::XCapError) -> Fail {

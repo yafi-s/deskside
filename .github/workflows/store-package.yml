@@ -1,0 +1,189 @@
+# Builds the Microsoft Store package and tries it on a throwaway Windows
+# machine. The question that matters: does what Claude does on the friend's PC
+# really happen, or only in a private copy that Windows keeps for the package?
+name: Store package
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - run: cargo build --release --locked -p deskside -p deskside-helper
+      - name: Package
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item target\release\Deskside.exe, target\release\deskside-helper.exe dist
+          .\packaging\build-msix.ps1 -Stage dist\real
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Store package
+          path: dist/Deskside.msix
+
+      - name: Turn on developer mode
+        shell: powershell
+        run: |
+          $key = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock'
+          New-Item $key -Force | Out-Null
+          Set-ItemProperty $key AllowDevelopmentWithoutDevLicense 1 -Type DWord
+
+      # Registers the package unsigned, opens it, connects the real helper on
+      # the same machine, and lets it change AppData and the registry. Then
+      # looks for the changes from here, which is outside the package.
+      #
+      # "plain" is the same package without the unvirtualizedResources
+      # capability. It shows that this test can tell the difference, and
+      # whether the capability is needed at all. This machine is an elevated
+      # administrator on Windows Server, so a friend's PC may still differ.
+      - name: Try the package
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force pictures | Out-Null
+          Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
+          Add-Type -Namespace Test -Name Native -MemberDefinition @'
+          [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint x, uint y, uint data, System.UIntPtr extra);
+          [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern int GetPackageFamilyName(System.IntPtr process, ref uint length, System.Text.StringBuilder name);
+          '@
+          # Otherwise the first line to the helper may start with a byte order mark.
+          [Console]::InputEncoding = New-Object Text.UTF8Encoding $false
+
+          function Save-Screen($name) {
+              $area = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+              $picture = New-Object Drawing.Bitmap $area.Width, $area.Height
+              [Drawing.Graphics]::FromImage($picture).CopyFromScreen(0, 0, 0, 0, $area.Size)
+              $picture.Save("$PWD\pictures\$name.png")
+          }
+          function Get-Items {
+              if ($app.HasExited) { throw "Deskside closed by itself with code $($app.ExitCode)" }
+              $mine = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::ProcessIdProperty), $app.Id
+              $window = [Windows.Automation.AutomationElement]::RootElement.FindFirst('Children', $mine)
+              if ($window) { $window.FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_ } }
+          }
+          function Find-Item($name) { Get-Items | Where-Object { $_.Current.Name -eq $name } | Select-Object -First 1 }
+          function Wait-For($what, [scriptblock]$check, $seconds = 60) {
+              $end = (Get-Date).AddSeconds($seconds)
+              while ((Get-Date) -lt $end) {
+                  $found = & $check
+                  if ($found) { return $found }
+                  Start-Sleep -Milliseconds 300
+              }
+              throw "never saw: $what"
+          }
+          function Press($name) {
+              $area = (Wait-For $name { Find-Item $name }).Current.BoundingRectangle
+              [Windows.Forms.Cursor]::Position = New-Object Drawing.Point ([int]($area.X + $area.Width / 2)), ([int]($area.Y + $area.Height / 2))
+              Start-Sleep -Milliseconds 150
+              [Test.Native]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
+              Start-Sleep -Milliseconds 60
+              [Test.Native]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+          }
+          function Send($message) {
+              $bytes = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json $message -Depth 9 -Compress) + "`n")
+              $helper.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
+              $helper.StandardInput.BaseStream.Flush()
+          }
+          # Asks the helper program for something, as Claude Code would, and
+          # clicks Yes in the window whenever Deskside asks.
+          function Ask($method, $params) {
+              $script:id++
+              Send @{ jsonrpc = '2.0'; id = $script:id; method = $method; params = $params }
+              $end = (Get-Date).AddSeconds(150)
+              while ($true) {
+                  $line = $helper.StandardOutput.ReadLineAsync()
+                  while (-not $line.Wait(500)) {
+                      if ((Get-Date) -gt $end) { throw "no answer to $method" }
+                      if (Find-Item 'Yes') { Start-Sleep 1; Press 'Yes'; Start-Sleep 1 }
+                  }
+                  if ($null -eq $line.Result) { throw 'the helper program ended' }
+                  $answer = $line.Result | ConvertFrom-Json
+                  if ($answer.id -ne $script:id) { continue }
+                  if ($answer.error) { throw "$method failed: $($answer.error.message)" }
+                  if ($answer.result.isError) { throw "$method failed: $($answer.result.content.text)" }
+                  return $answer.result
+              }
+          }
+
+          function Test-Package($label) {
+              $folder = "$PWD\dist\$label"
+              $sessions = @(Get-ChildItem "$env:LOCALAPPDATA\Deskside\sessions" -ErrorAction SilentlyContinue).Count
+              Add-AppxPackage -Register "$folder\AppxManifest.xml"
+              $name = ([xml](Get-Content "$folder\AppxManifest.xml" -Raw)).Package.Identity.Name
+              $family = (Get-AppxPackage $name).PackageFamilyName
+              Start-Process "shell:AppsFolder\$family!Deskside"
+              $script:app = Wait-For 'the program' { Get-Process Deskside -ErrorAction SilentlyContinue | Where-Object Path -EQ "$folder\Deskside.exe" }
+              [uint32]$length = 256; $identity = New-Object Text.StringBuilder 256
+              if ([Test.Native]::GetPackageFamilyName($app.Handle, [ref]$length, $identity) -or "$identity" -ne $family) { throw 'Deskside does not run as a package' }
+
+              Wait-For 'the words' { Find-Item 'Copy the words' } | Out-Null
+              $list = Get-Content crates\core\src\wordlist.txt
+              $words = @(Get-Items | ForEach-Object { $_.Current.Name } | Where-Object { $list -ccontains $_ } | Select-Object -First 5)
+              if ($words.Count -ne 5) { throw "expected five words, found $($words.Count)" }
+
+              $start = New-Object Diagnostics.ProcessStartInfo "$PWD\dist\deskside-helper.exe", 'mcp --name Test'
+              $start.UseShellExecute = $false; $start.RedirectStandardInput = $true; $start.RedirectStandardOutput = $true
+              $script:helper = [Diagnostics.Process]::Start($start)
+              $script:id = 0
+              try {
+                  Ask 'initialize' @{ protocolVersion = '2025-06-18'; capabilities = @{}; clientInfo = @{ name = 'test'; version = '1' } } | Out-Null
+                  Send @{ jsonrpc = '2.0'; method = 'notifications/initialized' }
+                  Ask 'tools/call' @{ name = 'connect'; arguments = @{ code = $words -join ' ' } } | Out-Null
+                  Wait-For 'the Allow prompt' { Find-Item 'Allow' } | Out-Null
+                  Start-Sleep 1
+                  Press 'Let Claude work'
+                  Start-Sleep -Milliseconds 300
+                  Press 'Allow'
+                  Wait-For 'the connection' { Get-Items | Where-Object { $_.Current.Name -match 'is connected$' } } | Out-Null
+
+                  # Only new files and folders are redirected, so these are new.
+                  $local = $env:LOCALAPPDATA
+                  $command = "New-Item -ItemType Directory '$local\Probe-$label' | Out-Null; Set-Content '$local\Probe-$label\child.txt' x; New-Item 'HKCU:\Software\Probe-$label' | Out-Null"
+                  Ask 'tools/call' @{ name = 'run_command'; arguments = @{ command = $command; why = 'Testing' } } | Out-Null
+                  Ask 'tools/call' @{ name = 'write_file'; arguments = @{ path = "$local\Probe2-$label\tool.txt"; content = 'x' } } | Out-Null
+              } finally {
+                  Save-Screen $label
+                  if (-not $helper.HasExited) { $helper.Kill() }
+                  $app.CloseMainWindow() | Out-Null
+                  if (-not $app.WaitForExit(8000)) { Stop-Process $app }
+              }
+
+              $private = "$local\Packages\$family\LocalCache\Local"
+              "Private copies of ${label}:" | Write-Host
+              Get-ChildItem $private -Recurse -ErrorAction SilentlyContinue | ForEach-Object { "  $($_.FullName)" } | Write-Host
+              $result = [pscustomobject]@{
+                  Package                 = $label
+                  'File from PowerShell'  = Test-Path "$local\Probe-$label\child.txt"
+                  'Registry key'          = Test-Path "HKCU:\Software\Probe-$label"
+                  'File from file tool'   = Test-Path "$local\Probe2-$label\tool.txt"
+                  'Undo folder'           = @(Get-ChildItem "$local\Deskside\sessions" -ErrorAction SilentlyContinue).Count -gt $sessions
+                  'Something kept private' = [bool](Get-ChildItem $private -ErrorAction SilentlyContinue | Where-Object Name -Match '^(Probe|Deskside)')
+              }
+              Remove-AppxPackage (Get-AppxPackage $name).PackageFullName
+              $result
+          }
+
+          Copy-Item dist\real dist\plain -Recurse
+          $text = Get-Content dist\plain\AppxManifest.xml -Raw
+          $text = $text -replace '(?m)^\s*<desktop6:.*\r?\n' -replace '(?m)^.*<rescap:Capability Name="unvirtualizedResources".*\r?\n'
+          Set-Content dist\plain\AppxManifest.xml $text -Encoding UTF8
+
+          "True means: visible to the rest of the PC."
+          $real = Test-Package 'real'
+          $real | Format-List
+          try { Test-Package 'plain' | Format-List } catch { Write-Warning "The comparison did not work: $_" }
+          if (-not ($real.'File from PowerShell' -and $real.'Registry key' -and $real.'File from file tool' -and $real.'Undo folder') -or $real.'Something kept private') {
+              throw 'Changes made through the package do not reach the PC.'
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pictures
+          path: pictures
+          if-no-files-found: ignore

@@ -109,6 +109,7 @@ async fn frame(friend: &Friend) -> Result<Vec<u8>, String> {
         max_edge: Some(1_600),
         region: None,
         live: true,
+        settled: false,
     };
     let answer = timeout(Duration::from_secs(20), friend.ask(request, &[], None))
         .await

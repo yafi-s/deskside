@@ -140,6 +140,9 @@ pub enum Request {
         /// Region in screen pixels: x, y, width, height.
         #[serde(default)]
         region: Option<[i32; 4]>,
+        /// Wait until the screen has stopped changing, but not for long.
+        #[serde(default)]
+        settled: bool,
         /// A passive frame for the helper's live view. It is not logged as an
         /// action, but the friend's window shows that the screen is shared.
         #[serde(default)]
@@ -253,7 +256,7 @@ pub enum Request {
     },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case")]
 pub enum InputAction {
     Move {
@@ -273,10 +276,18 @@ pub enum InputAction {
     Drag {
         from: [i32; 2],
         to: [i32; 2],
+        #[serde(default)]
+        modifiers: Vec<String>,
     },
+    /// Presses the left button where the mouse is, or lets go of it, for
+    /// movements that `Drag` cannot express.
+    Press,
+    LetGo,
     Scroll {
         x: i32,
         y: i32,
+        #[serde(default)]
+        modifiers: Vec<String>,
         /// Positive scrolls down, in wheel notches.
         #[serde(default)]
         down: i32,
@@ -291,6 +302,11 @@ pub enum InputAction {
         keys: String,
         #[serde(default = "one")]
         repeat: u8,
+    },
+    /// Holds a key or combination down, for games and the like.
+    Hold {
+        keys: String,
+        milliseconds: u32,
     },
 }
 

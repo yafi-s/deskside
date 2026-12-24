@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Deskside: privacy</title>
+<meta name="description" content="What Deskside shows your helper, what it keeps on your PC, and who else learns something.">
+<link rel="icon" href="icon.png">
+<meta name="theme-color" content="#1b1b1a">
+<style>
+  @font-face { font-family: Newsreader; src: url(Newsreader.woff2) format("woff2"); font-weight: 200 800; font-display: swap; }
+  @font-face { font-family: Figtree; src: url(Figtree.woff2) format("woff2"); font-weight: 300 900; font-display: swap; }
+  :root { color-scheme: dark; --night: #1b1b1a; --card: #30302e; --line: #42413d; --ivory: #f5f3ec; --soft: #b9b6ac; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--night); color: var(--soft); font: 400 1.15rem/1.6 Figtree, "Segoe UI", system-ui, sans-serif; }
+  .in { max-width: 46rem; margin: 0 auto; padding: 0 1.5rem; }
+  header { padding: 4.5rem 0 2.5rem; }
+  h1 { font: 400 clamp(2.7rem, 7vw, 4rem)/1.06 Newsreader, Georgia, serif; letter-spacing: -.02em; margin: 0 0 1.2rem; color: var(--ivory); }
+  header p { font-size: 1.25rem; margin: 0; }
+  h2 { font: 400 2.1rem/1.2 Newsreader, Georgia, serif; letter-spacing: -.01em; margin: 0 0 .8rem; color: var(--ivory); }
+  section { margin-bottom: 3.2rem; }
+  p { margin: 0 0 1rem; }
+  ul { margin: 0 0 1rem; padding: 0; list-style: none; }
+  li { padding: .8rem 0; border-top: 1px solid var(--line); }
+  strong { color: var(--ivory); font-weight: 600; }
+  code { background: var(--card); padding: .1em .4em; border-radius: 6px; font-size: .9em; overflow-wrap: anywhere; }
+  footer { border-top: 1px solid var(--line); padding: 1.6rem 0 3rem; font-size: 1rem; }
+  a { color: var(--ivory); }
+  :focus-visible { outline: 3px solid var(--ivory); outline-offset: 3px; border-radius: 6px; }
+</style>
+<header><div class="in">
+  <h1>Privacy</h1>
+  <p>Deskside lets someone you chose, and the AI they use, work on your PC. They see a lot while they are connected. The people who make Deskside see none of it.</p>
+</div></header>
+<main class="in">
+  <section>
+    <h2>What we collect</h2>
+    <p>Nothing. Deskside has no account, no ads and no usage tracking, and there is no server of ours that it reports to.</p>
+    <p>If you got Deskside from the Microsoft Store, Microsoft handles the download under its own privacy policy. It shows the developer totals, such as the number of installs and crashes.</p>
+  </section>
+  <section>
+    <h2>What your helper and Claude see</h2>
+    <p>Nothing on this list before you click Allow. From then until the session ends, these can go to your helper's computer:</p>
+    <ul>
+      <li><strong>Your screen</strong>, as pictures and as the text in its windows. Your helper can also follow it live. You can turn this off.</li>
+      <li><strong>Your files</strong> and their names, when Claude opens, searches or copies them.</li>
+      <li><strong>The results of commands</strong>, which can be about anything on your PC.</li>
+      <li><strong>Facts about your PC</strong>, such as its name, your Windows user name, the Windows version and the hardware.</li>
+      <li><strong>Your answers</strong> to the questions Claude asks you.</li>
+    </ul>
+    <p>Claude is an AI made by Anthropic, another company. What Claude looks at is sent to Anthropic through your helper's own Claude account. Their settings there and <a href="https://www.anthropic.com/legal/privacy">Anthropic's privacy policy</a> decide how long it is kept and what it is used for.</p>
+    <p>Deskside does not open the usual places of saved passwords, keys and wallets when Claude asks for a file. This is not a complete protection: a command, or a password visible on your screen, can still show one. So close anything private first.</p>
+  </section>
+  <section>
+    <h2>Who else learns something</h2>
+    <ul>
+      <li><strong>The connection service.</strong> The two PCs find each other through public servers run by <a href="https://iroh.computer">number 0</a>. Deskside contacts them as soon as you open it. They see both internet addresses, the times and how much is sent. Everything your PC and your helper's PC say to each other is encrypted from one to the other, so the servers cannot read it.</li>
+      <li><strong>Your helper's PC</strong> learns your internet address and your PC's addresses in your home network or VPN, to connect directly. Anyone who has your five words and tries to connect can learn these, even before you click Allow.</li>
+      <li><strong>Microsoft</strong> gets one small request without personal content if Deskside cannot connect, to find out whether your PC is online.</li>
+      <li><strong>Websites</strong> that Claude opens or downloads from on your PC see a visit from you, as with any browser.</li>
+    </ul>
+  </section>
+  <section>
+    <h2>What stays on your PC</h2>
+    <p>Deskside keeps a record of each session, and a copy of every file Claude changed or deleted with its file tools so that you can undo it. Both are only on your PC, in <code>%LOCALAPPDATA%\Deskside</code>. When you open Deskside, it deletes sessions older than 30 days.</p>
+    <p>Removing Deskside does not remove that folder. To delete it, press the Windows key and R, type <code>%LOCALAPPDATA%</code>, press Enter, and delete the folder called Deskside. You can do this at any time. Undo is then no longer possible.</p>
+    <p>What your helper received is on their computer. Ask them to delete it.</p>
+  </section>
+  <section>
+    <h2>What you can decide</h2>
+    <ul>
+      <li>Nobody connects unless you send the five words and click <strong>Allow</strong>.</li>
+      <li>You choose whether Claude has to ask before changes, and whether it can see your screen or use your mouse and keyboard. You can change that at any time.</li>
+      <li><strong>Stop</strong> ends the session at once, and so does closing the window. After that, a new session needs your click again.</li>
+      <li>If the connection drops by itself, the same helper can come back for ten minutes without asking. Closing the window prevents that.</li>
+    </ul>
+  </section>
+  <section>
+    <h2>Questions</h2>
+    <p>Write to us on <a href="https://github.com/yafi-s/deskside/issues">the project page</a>. Everybody can read what is posted there, so leave out anything private. Use the <a href="https://github.com/yafi-s/deskside/security/advisories/new">private form</a> for security problems. You can also tell us there if Claude said or did something harmful.</p>
+    <p>If this page changes, the <a href="https://github.com/yafi-s/deskside/commits/main/site/privacy.html">list of changes</a> shows what and when. This version is from December 24, 2026.</p>
+  </section>
+</main>
+<footer><div class="in"><a href="./">Back to Deskside</a>. Deskside is open source and not made by Anthropic.</div></footer>
+</html>

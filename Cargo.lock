@@ -1299,6 +1299,8 @@ dependencies = [
  "dirs",
  "eframe",
  "egui_kittest",
+ "image",
+ "raw-window-handle",
  "wgpu",
  "windows 0.101.0",
  "winresource",
@@ -1353,6 +1355,7 @@ dependencies = [
 name = "deskside-host"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "chrono",
  "deskside-core",
  "dirs",
