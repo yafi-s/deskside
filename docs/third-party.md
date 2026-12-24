@@ -7,6 +7,6 @@
 
 Every other library and its version is listed in `Cargo.lock`.
 
-- **The little one on the dock** is drawn after Claude's own character, which belongs to Anthropic. He is here for fun, in a free project, and says nothing about who made it. `cargo build -p deskside --no-default-features` shows Deskside's own character instead.
+- **Little Deskside**, the one on the dock, is drawn after Claude's own character, which belongs to Anthropic. He is here for fun, in a free project, and says nothing about who made it. `cargo build -p deskside --no-default-features` shows Deskside's own character instead.
 
 Deskside is an independent project. It is not made or endorsed by Anthropic. Claude is a trademark of Anthropic.

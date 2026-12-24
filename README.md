@@ -25,7 +25,7 @@ They need no account, no installation, no settings and no Claude subscription.
 
 1. The five words go out through any chat.
 2. They check the number and click **Allow**.
-3. Every step appears as it happens. The little one on the dock acts it out: he types, carries papers and pushes the mouse.
+3. Every step appears as it happens. Deskside, the little one on the dock, acts it out: he types, carries papers and pushes the mouse.
 4. When something serious comes up, he holds up a sign, and Claude waits for a click.
 5. When it is over he leaves, and so does all access.
 
@@ -47,7 +47,7 @@ This is the real program, played with a made-up printer problem. [Watch it sharp
 
 <a href="docs/media/computer-use.mp4"><img src="docs/media/computer-use.gif" width="860" alt="On another PC, Claude opens Paint and draws a snowman with the mouse. A small figure runs along next to the pointer, and the Deskside window on the right lists every step."></a>
 
-Real footage: Claude on another PC, asked to draw a snowman in Paint with nothing but the mouse and keyboard. It took two minutes; this plays six times faster. The little one runs along next to the pointer, so your friend always sees who is moving it. [Video at three times the speed](docs/media/computer-use.mp4)
+Real footage: Claude on another PC, asked to draw a snowman in Paint with nothing but the mouse and keyboard. It took two minutes; this plays six times faster. Little Deskside runs along next to the pointer, so your friend always sees who is moving it. [Video at three times the speed](docs/media/computer-use.mp4)
 
 ## Start
 
@@ -128,4 +128,4 @@ cargo test --workspace
 
 `Deskside.exe` is the friend's window and only builds on Windows. `deskside-helper` builds everywhere. The tests draw every screen of the window into `target/screens`.
 
-MIT licence. [Things made by others](docs/third-party.md). Deskside is a free hobby project. It is not made or endorsed by Anthropic; Claude and the little one on the dock belong to Anthropic.
+MIT licence. [Things made by others](docs/third-party.md). Deskside is a free hobby project. It is not made or endorsed by Anthropic; Claude, and the character that plays little Deskside, belong to Anthropic.
