@@ -572,3 +572,187 @@ fn he_comes_with_claude_and_covers_no_words() {
     let place = harness.state().stage().standing(dock(&harness, "Sam is connected"));
     assert!(place.is_some(), "he is there while Claude works");
 }
+
+/// A whole session as a film for the README. Run it with
+/// `cargo test -p deskside film -- --ignored`; the pictures land in
+/// `target/film`.
+#[test]
+#[ignore = "takes a minute and is only needed when the window changes"]
+fn film_a_session() {
+    struct Film {
+        harness: Harness<'static, App<Fake>>,
+        fake: Fake,
+        folder: std::path::PathBuf,
+        frame: u32,
+        hand: egui::Pos2,
+    }
+    impl Film {
+        fn roll(&mut self, seconds: f32) {
+            for _ in 0..(seconds * 30.0) as u32 {
+                self.harness.step();
+                let file = self.folder.join(format!("{:05}.png", self.frame));
+                self.harness.render().unwrap().save(file).unwrap();
+                self.frame += 1;
+            }
+        }
+        /// Time that passes without being filmed.
+        fn cut(&mut self, seconds: f32) {
+            self.harness.run_steps((seconds * 30.0) as usize);
+        }
+        fn show(&mut self, change: impl FnOnce(&mut View)) {
+            change(&mut self.fake.view.borrow_mut());
+        }
+        fn click(&mut self, label: &str) {
+            let to = self.harness.get_by_label(label).rect().center();
+            let from = self.hand;
+            for part in 1..=16u8 {
+                let p = f32::from(part) / 16.0;
+                self.harness
+                    .event(egui::Event::PointerMoved(from.lerp(to, p * p * (3.0 - 2.0 * p))));
+                self.roll(1.01 / 30.0);
+            }
+            self.hand = to;
+            self.roll(0.25);
+            for pressed in [true, false] {
+                self.harness.event(egui::Event::PointerButton {
+                    pos: to,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                self.roll(0.08);
+            }
+        }
+        /// One thing that Claude does, from its start to its end.
+        fn deed(&mut self, icon: Icon, title: &str, detail: Option<&str>, seconds: f32) {
+            let id = self.fake.view.borrow().feed.len() as u64 + 1;
+            let mut new = entry(id, title, detail, Status::Working, 1);
+            new.icon = icon;
+            if icon == Icon::Message {
+                new.status = Status::Done;
+            }
+            self.show(|v| v.feed.push(new));
+            self.roll(seconds);
+            self.show(|v| v.feed.last_mut().unwrap().status = Status::Done);
+            self.roll(0.3);
+        }
+    }
+
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/film");
+    std::fs::create_dir_all(&folder).unwrap();
+    let fake = Fake {
+        view: Rc::new(RefCell::new(view(Phase::Waiting))),
+        did: Rc::default(),
+        lost_pointer: Rc::default(),
+    };
+    let backend = fake.clone();
+    let harness = Harness::builder()
+        .with_size(egui::vec2(440.0, 620.0))
+        .with_pixels_per_point(1.5)
+        .with_step_dt(1.0 / 30.0)
+        .with_theme(egui::Theme::Dark)
+        .wgpu()
+        .build_eframe(move |creation| App::new(&creation.egui_ctx, backend, true));
+    let mut film = Film {
+        harness,
+        fake,
+        folder,
+        frame: 0,
+        hand: egui::pos2(410.0, 330.0),
+    };
+    film.cut(1.0);
+    film.roll(1.4);
+    film.click("Copy the words");
+    film.roll(1.4);
+
+    film.show(|v| {
+        v.phase = Phase::Knocking {
+            name: "Sam".into(),
+            number: "4821".into(),
+        };
+    });
+    film.roll(2.4);
+    std::thread::sleep(Duration::from_millis(800));
+    film.click("Let Claude work");
+    film.roll(0.4);
+    film.click("Allow");
+    film.show(|v| {
+        v.phase = sam();
+        v.connected_for = Some(Duration::ZERO);
+        v.access = Access {
+            mode: Mode::LetClaudeWork,
+            control: true,
+            ..Access::default()
+        };
+    });
+    film.roll(1.0);
+    film.deed(
+        Icon::Message,
+        "Hi! I am going to find out why your printer stopped working.",
+        None,
+        1.9,
+    );
+    film.deed(Icon::Look, "Look at this PC's details", None, 1.9);
+    film.deed(
+        Icon::Command,
+        "See what is waiting to be printed",
+        Some("Get-PrintJob -PrinterName 'Canon TS3500'"),
+        2.4,
+    );
+    film.deed(Icon::File, "Move three stuck jobs out of the way", None, 2.8);
+    film.show(|v| v.undoable = 3);
+    film.deed(Icon::Hand, "Click the mouse", None, 2.4);
+
+    let title = "Restart the part of Windows that handles printing";
+    let command = "Restart-Service Spooler -Force";
+    let mut waiting = entry(90, title, Some(command), Status::Waiting, 1);
+    waiting.icon = Icon::Command;
+    film.show(|v| {
+        v.feed.push(waiting);
+        v.prompt = Some(Prompt {
+            id: 90,
+            ask: Ask::Approve {
+                title: title.into(),
+                detail: Some(command.into()),
+                why: None,
+                kind: Kind::Commands,
+                always: Some("It uses administrator rights."),
+                lasting: true,
+            },
+        });
+        v.waiting_prompts = 1;
+    });
+    film.roll(2.3);
+    std::thread::sleep(Duration::from_millis(800));
+    film.click("Yes");
+    film.show(|v| {
+        v.prompt = None;
+        v.commands = 1;
+        v.feed.last_mut().unwrap().status = Status::Working;
+    });
+    film.roll(2.2);
+    film.show(|v| v.feed.last_mut().unwrap().status = Status::Done);
+    film.deed(Icon::Command, "Print a test page", None, 1.6);
+    // He passes the time while something takes longer.
+    film.show(|v| v.feed.last_mut().unwrap().status = Status::Working);
+    for _ in 0..40 {
+        film.cut(0.5);
+        if film.harness.state().stage().is_skating() {
+            break;
+        }
+    }
+    film.roll(5.2);
+    film.show(|v| v.feed.last_mut().unwrap().status = Status::Done);
+    film.deed(
+        Icon::Message,
+        "Your printer works again. Have a lovely evening!",
+        None,
+        2.4,
+    );
+    film.show(|v| {
+        v.phase = Phase::Ended;
+        v.code = None;
+    });
+    film.roll(4.0);
+    println!("{} pictures", film.frame);
+}

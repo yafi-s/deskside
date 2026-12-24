@@ -84,8 +84,11 @@ impl Companion {
         .ok()?;
         // Windows older than 2004 cannot do this. He is small and beside the
         // pointer, so a screenshot with him in it is still useful.
-        // SAFETY: the window is ours.
-        let _ = unsafe { SetWindowDisplayAffinity(window, WDA_EXCLUDEFROMCAPTURE) };
+        // Set while filming the app for its own page, where he should be seen.
+        if std::env::var_os("DESKSIDE_FILM").is_none() {
+            // SAFETY: the window is ours.
+            let _ = unsafe { SetWindowDisplayAffinity(window, WDA_EXCLUDEFROMCAPTURE) };
+        }
         Some(Self {
             window,
             shown: 0.0,

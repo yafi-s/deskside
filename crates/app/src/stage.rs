@@ -768,6 +768,11 @@ impl Stage {
         }
     }
 
+    #[cfg(test)]
+    pub fn is_skating(&self) -> bool {
+        self.act == Act::Skate
+    }
+
     /// Where he is, to check that he covers nothing.
     #[cfg(test)]
     pub fn standing(&self, dock: Rect) -> Option<Rect> {

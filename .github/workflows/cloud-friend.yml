@@ -15,6 +15,10 @@ on:
       minutes:
         description: How long to stay available
         default: "10"
+      film:
+        description: Also film the screen
+        type: boolean
+        default: false
 
 permissions:
   actions: read
@@ -35,6 +39,16 @@ jobs:
           path: dist
           run-id: ${{ inputs.build }}
           github-token: ${{ github.token }}
+      - name: Set up the camera
+        if: inputs.film
+        shell: pwsh
+        run: |
+          choco install ffmpeg -y --no-progress | Select-Object -Last 2
+          Set-DisplayResolution -Width 1600 -Height 900 -Force
+          Add-Type -AssemblyName System.Windows.Forms
+          "Screen: $([System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Size)"
+          'DESKSIDE_FILM=1' >> $env:GITHUB_ENV
+          foreach ($program in 'mspaint', 'notepad', 'calc') { "${program}: $((Get-Command $program -ErrorAction SilentlyContinue).Source)" }
       - name: Open Deskside
         shell: pwsh
         run: ./tests/real-window.ps1 -Stage Start -Minutes $env:MINUTES
@@ -45,7 +59,16 @@ jobs:
           path: sealed.bin
       - name: Be the friend until the helper leaves
         shell: pwsh
-        run: ./tests/real-window.ps1 -Stage Stay -Minutes $env:MINUTES
+        run: |
+          if ($env:DESKSIDE_FILM) {
+            New-Item -ItemType Directory -Force pictures | Out-Null
+            $path = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+            $env:Path = "$path;$env:ChocolateyInstall\bin"
+            $what = '-y -loglevel error -f gdigrab -framerate 20 -i desktop -c:v libx264 -preset veryfast -crf 20 -pix_fmt yuv420p -movflags +frag_keyframe pictures\film.mp4'
+            $camera = Start-Process ffmpeg $what -PassThru -WindowStyle Hidden
+          }
+          ./tests/real-window.ps1 -Stage Stay -Minutes $env:MINUTES
+          if ($camera) { Stop-Process $camera }
       - name: Did Windows ask about the firewall?
         if: always()
         shell: pwsh

@@ -81,6 +81,8 @@ function ConvertTo-Text($value) {
 
 function New-Value([string]$text, [bool]$constant, $ast) { @{ text = $text; constant = $constant; ast = $ast } }
 
+function Get-PlainName([string]$name) { $name -replace '^(global|script|local|private):', '' }
+
 # Looks through brackets: ('a') is 'a', and @('a','b') is 'a','b'.
 function Get-Inner($ast) {
     while ($true) {
@@ -119,7 +121,7 @@ function Get-Values($ast) {
         'VariableExpressionAst' {
             $name = $inner.VariablePath.UserPath
             # Show what @name holds, when it is written out in this command.
-            if ($inner.Splatted -and $tables[$name]) { return New-Value $tables[$name].text $false $inner }
+            if ($inner.Splatted -and $tables[(Get-PlainName $name)]) { return New-Value $tables[(Get-PlainName $name)].text $false $inner }
             if (-not $inner.Splatted -and $name -in 'true', 'false', 'null') {
                 return New-Value ('$' + $name.ToLowerInvariant()) $true $inner
             }
@@ -148,7 +150,7 @@ function Get-Given($element) {
 function Get-Splatted($command) {
     foreach ($element in $command.CommandElements) {
         if (-not $element.Splatted) { continue }
-        foreach ($pair in $tables[$element.VariablePath.UserPath].pairs) {
+        foreach ($pair in $tables[(Get-PlainName $element.VariablePath.UserPath)].pairs) {
             $items = @(Get-Values $pair[1])
             $known = $items.Count -eq 1 -and $items[0].constant
             @{ name = $pair[0]; value = $(if ($known) { $items[0].text }); constant = $known; items = $items }
@@ -158,7 +160,7 @@ function Get-Splatted($command) {
 
 function Resolve-Name([string]$written) {
     # Windows ignores dots and spaces at the end of a file name.
-    $name = $written.ToLowerInvariant() -replace '(?<=[^. \\/])[. ]+$', ''
+    $name = $written.ToLowerInvariant().Trim('"') -replace '(?<=[^. \\/])[. ]+$', '' -replace '^\$\{?env:comspec\}?$', 'cmd'
     $leaf = $name -replace '^.*[\\/]', ''
     if ($leaf -match '~\d+\.(exe|com|cmd|bat)$') { throw 'a shortened name could be any program' }
     $base = $leaf -replace '\.(exe|com|cmd|bat)$', ''
@@ -213,11 +215,12 @@ function ConvertFrom-CmdLine([string]$line) {
     $line = $line -replace '&&|\|\||(?<![<>])&', ';' -replace '%([\w()]+)%', '$${env:$1}'
     # Where a command begins: "@call rd/s/q x" is "rd /s /q x", and a quoted
     # name is a program and not a text.
-    $line = $line -replace '(?i)(^|[;|(\r\n])(?:[\s@,=]|call(?=[\s@,=]))+', '$1'
-    $line = $line -replace '(?i)(^|[;|(\r\n])(cd|chdir|copy|del|dir|echo|erase|md|mkdir|move|rd|ren|rename|rmdir|set|start|type)(?=[\\.:,=+"])[,=]?', '$1$2 '
-    $line = $line -replace '(^|[;|(\r\n])([^\s;|("/]+)(?=/)', '$1$2 ' -replace '(?i)(?<=\s(?:/[a-z])+)(?=/)', ' '
+    $begin = '(?i)(^\s*|[;|(\r\n]\s*)'
+    $line = $line -replace ($begin + '(?:[@,=]\s*|call(?=[\s@,=])\s*)+'), '$1'
+    $line = $line -replace ($begin + '(cd|chdir|copy|del|dir|echo|erase|md|mkdir|move|rd|ren|rename|rmdir|set|start|type)(?=[\\.:,=+"])[,=]?'), '$1$2 '
+    $line = $line -replace ($begin + '([^\s;|("/]+)(?=/)'), '$1$2 ' -replace '(?i)(?<=\s(?:/[a-z])+)(?=/)', ' '
     # Programs in cmd, but aliases in PowerShell.
-    $line -replace '(?i)(^|[;|(\r\n])(sc|curl|wget|where|sort|fc|write|mount)(?=\s|$)', '$1$2.exe' -replace '(^|[;|(\r\n])(?=["$])', '$1& '
+    $line -replace ($begin + '(sc|curl|wget|where|sort|fc|write|mount)(?=\s|$)'), '$1$2.exe' -replace ($begin + '(?=["$])'), '$1& '
 }
 
 # The command line inside a call of another shell. A shell by itself counts as
@@ -253,11 +256,13 @@ function Get-ShellText([string]$shell, $words) {
             if (-not $isFile -and 'command' -notlike "$option*") { throw 'encoded text or an unknown option' }
             if (++$i -ge $words.Count) { return }
         }
+        elseif ($word -match '^[-\u2013-\u2015/]+\w+:') { throw 'an unknown option' }
         if (-not $isFile) {
             $text = Join-Known $words[$i..$words.Count]
             if ($text -eq '-') { throw 'reads its commands from the input' }
             return $text
         }
+        if ($words[$i].text -eq '-') { throw 'reads its commands from the input' }
         if ($words[$i].constant) { return "& '" + $words[$i].text.Replace("'", "''") + "'" }
         return '& ' + $words[$i].text
     }
@@ -283,7 +288,7 @@ function Get-Nested([string]$name, $command, $params, $words) {
         return Join-Known $code
     }
     # Start-Process cmd '/c ...' is a call of that shell too.
-    $words = @($words) + @(foreach ($p in Get-Splatted $command) { if ('filepath' -like "$($p.name)*") { $p.items } })
+    $words = @(foreach ($p in Get-Splatted $command) { if ('filepath' -like "$($p.name)*") { $p.items } }) + @($words)
     for ($i = 0; $i -lt $words.Count; $i++) {
         $shell = if ($words[$i].ast) { Resolve-Name $words[$i].text }
         if ($shell -notin $shells) { continue }
@@ -303,6 +308,8 @@ function Read-Command($command) {
         $raw = $written.Value
         $name = Resolve-Name $raw
     }
+    # "$env:WINDIR\System32\cmd.exe" is a shell, wherever that folder is.
+    elseif ($written.GetType().Name -ne 'ScriptBlockExpressionAst' -and ($shell = Resolve-Name $raw) -in $shells) { $name = $shell }
     $values = @()
     $params = @(for ($i = 1; $i -lt $elements.Count; $i++) {
         $given = $elements[$i]
@@ -318,7 +325,7 @@ function Read-Command($command) {
     }) + @(Get-Splatted $command)
     foreach ($p in $params) {
         # "-OutVariable function:x" fills more than ordinary variables.
-        if ($p.name -match '^([oewip]v|sv|(out|error|warning|information|session)v\w*|pi\w*|var\w*)$') { foreach ($item in $p.items) { Read-Variable $item.text } }
+        if ($p.name -match '^([oewip]v|sv|(out|error|warning|information|session)v\w*|pi\w*|var\w*)$') { foreach ($item in $p.items) { Read-Variable $item.text.TrimStart('+') } }
     }
     # effect.rs knows shells by their names only.
     if ($name -in 'set-alias', 'new-alias' -or ($name -in 'set-item', 'new-item', 'set-content' -and $command.Extent.Text -match 'alias:')) {
@@ -327,11 +334,11 @@ function Read-Command($command) {
     $op = @{ Ampersand = '&'; Dot = '.' }[[string]$command.InvocationOperator]
     if ($name -in $shells -or $name -in 'invoke-expression', 'start-process') {
         $words = @(Get-Words $command)
+        # One that stays open after its text also runs what comes from a pipe.
+        $stays = @(foreach ($word in $words) { $word.text }) -match $(if ($name -eq 'cmd') { '^\s*(/\w[^/\s]*\s*)*/k' } else { '^\s*[-\u2013-\u2015/]+noe' })
         $texts = @(foreach ($text in Get-Nested $name $command $params $words) { if ($text) { $text } })
         foreach ($text in $texts) { $found.nested.Add($text) }
-        # A shell in a pipe without a text of its own runs what it is fed, and so
-        # does one that stays open after its text.
-        $stays = @(foreach ($word in $words) { $word.text }) -match $(if ($name -eq 'cmd') { '^\s*(/\w[^/\s]*\s*)*/k' } else { '^\s*[-\u2013-\u2015/]+noe' })
+        # A shell in a pipe without a text of its own runs what it is fed.
         if ((-not $texts -or $stays) -and $name -in $shells -and $command.Parent.PipelineElements[0] -ne $command) { throw 'fed from a pipe' }
     }
     $found.commands.Add(@{ name = $name; raw = $raw; op = [string]$op; params = $params; args = $values })
@@ -431,16 +438,21 @@ function Read-All([string]$text) {
         $level = if ($node.Parent) { $depth[$node.Parent] + 1 } else { 0 }
         if ($level -gt 400) { throw 'too deep' }
         $depth[$node] = $level
-        if ($node.GetType().Name -eq 'AssignmentStatementAst') { Read-Table $node }
+        if ($node.GetType().Name -eq 'AssignmentStatementAst') { Read-Table $node.Left $node.Right }
+        elseif ($node.GetType().Name -eq 'InvokeMemberExpressionAst' -and $node.Member.Value -eq 'Add' -and $node.Arguments.Count -eq 2) {
+            Read-Table $node $node.Arguments[1]
+        }
     }
     foreach ($node in $nodes) {
         if ($clock.ElapsedMilliseconds -gt 3000) { throw 'takes too long' }
         switch ($node.GetType().Name) {
             'CommandAst' { Read-Command $node }
             'InvokeMemberExpressionAst' { Read-Call $node }
-            'BaseCtorInvokeMemberExpressionAst' { Read-Base $node }
+            # FindAll leaves this kind of call out, but not what it stands in.
+            'CommandExpressionAst' { if ($node.Expression.GetType().Name -eq 'BaseCtorInvokeMemberExpressionAst') { Read-Base $node.Expression } }
             'AssignmentStatementAst' { Read-Target $node.Left }
             'ForEachStatementAst' { Read-Target $node.Variable }
+            'ParameterAst' { Read-Target $node.Name }
             'DataStatementAst' { if ($node.Variable) { Read-Variable $node.Variable } }
             'UnaryExpressionAst' { if ($node.TokenKind -match 'PlusPlus|MinusMinus') { Read-Target $node.Child } }
             'FileRedirectionAst' {
@@ -452,7 +464,7 @@ function Read-All([string]$text) {
                 if ($node.VariablePath.DriveName -eq 'env') { $found.env.Add($node.VariablePath.UserPath.Substring(4).ToLowerInvariant()) }
             }
             # The methods of a class are no commands.
-            'FunctionDefinitionAst' { if ($node.Parent.GetType().Name -ne 'FunctionMemberAst') { $found.functions.Add(($node.Name.ToLowerInvariant() -replace '^(global|script|local|private):', '')) } }
+            'FunctionDefinitionAst' { if ($node.Parent.GetType().Name -ne 'FunctionMemberAst') { $found.functions.Add((Get-PlainName $node.Name.ToLowerInvariant())) } }
             { $_ -in 'TypeExpressionAst', 'TypeConstraintAst' } { $found.types.Add($node.TypeName.FullName.ToLowerInvariant()) }
             'StringConstantExpressionAst' { Add-String $node.Value }
             'ExpandableStringExpressionAst' { Read-Expandable $node }
@@ -462,19 +474,23 @@ function Read-All([string]$text) {
     ConvertTo-Text $found
 }
 
-# Remembers $a = @{ b = 1 }, $a.b = 1 and $a['b'] = 1, for a later @a.
-function Read-Table($set) {
-    $left = $set.Left
-    $right = Get-Inner $set.Right
+# Remembers $a = @{ b = 1 }, $a.b = 1, $a['b'] = 1 and $a.Add('b', 1), for a later @a.
+function Read-Table($left, $right) {
+    $table = Get-Inner $right
     while ($left.GetType().Name -eq 'ConvertExpressionAst') { $left = $left.Child }
-    while ($right.GetType().Name -eq 'ConvertExpressionAst') { $right = $right.Child }
-    $key = switch ($left.GetType().Name) { 'MemberExpressionAst' { $left.Member; $left = $left.Expression } 'IndexExpressionAst' { $left.Index; $left = $left.Target } }
-    if (-not $left.VariablePath -or (-not $key -and $right.GetType().Name -ne 'HashtableAst')) { return }
-    $table = $tables[$left.VariablePath.UserPath]
-    if (-not $table) { $table = $tables[$left.VariablePath.UserPath] = @{ text = ''; pairs = [System.Collections.Generic.List[object]]::new() } }
-    if ($key) { $table.pairs.Add(@(@(Get-Values $key)[0].text.ToLowerInvariant(), $set.Right)); return }
-    $table.text += $set.Right.Extent.Text
-    foreach ($pair in $right.KeyValuePairs) { $table.pairs.Add(@(@(Get-Values $pair.Item1)[0].text.ToLowerInvariant(), $pair.Item2)) }
+    while ($table.GetType().Name -eq 'ConvertExpressionAst') { $table = $table.Child }
+    $key = switch ($left.GetType().Name) {
+        'InvokeMemberExpressionAst' { $left.Arguments[0]; $left = $left.Expression }
+        'MemberExpressionAst' { $left.Member; $left = $left.Expression }
+        'IndexExpressionAst' { $left.Index; $left = $left.Target }
+    }
+    if (-not $left.VariablePath -or (-not $key -and $table.GetType().Name -ne 'HashtableAst')) { return }
+    $name = Get-PlainName $left.VariablePath.UserPath
+    $known = $tables[$name]
+    if (-not $known) { $known = $tables[$name] = @{ text = ''; pairs = [System.Collections.Generic.List[object]]::new() } }
+    if ($key) { $known.pairs.Add(@(@(Get-Values $key)[0].text.ToLowerInvariant(), $right)); return }
+    $known.text += $right.Extent.Text
+    foreach ($pair in $table.KeyValuePairs) { $known.pairs.Add(@(@(Get-Values $pair.Item1)[0].text.ToLowerInvariant(), $pair.Item2)) }
 }
 
 function Write-Answer([string]$line) {
