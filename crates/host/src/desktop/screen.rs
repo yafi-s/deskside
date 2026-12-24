@@ -7,6 +7,7 @@ use image::RgbImage;
 use serde_json::{Value, json};
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
+use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize};
 use windows::Win32::System::StationsAndDesktops::{
     CloseDesktop, DESKTOP_ACCESS_FLAGS, DESKTOP_CONTROL_FLAGS, OpenInputDesktop,
@@ -18,7 +19,8 @@ use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GA_ROOT, GWL_EXSTYLE, GetAncestor, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW,
     GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, SW_RESTORE,
-    SW_SHOWNORMAL, SetForegroundWindow, ShowWindow, WS_EX_TOOLWINDOW,
+    SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos, ShowWindow,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
 use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, w};
 use xcap::Monitor;
@@ -363,6 +365,55 @@ pub fn step_aside() {
         let _ = unsafe { SetForegroundWindow(next) };
         std::thread::sleep(Duration::from_millis(120));
     }
+}
+
+/// Moves Deskside's own window to a corner of its screen, away from a point
+/// that Claude wants to use. It stays where it is while it asks something.
+pub fn make_room(window: HWND, x: i32, y: i32) -> bool {
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    let mut rect = RECT::default();
+    // SAFETY: only reads about our own window, into structs of the right size.
+    let window = unsafe {
+        let window = GetAncestor(window, GA_ROOT);
+        let monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+        let known = GetWindowRect(window, &raw mut rect).is_ok() && GetMonitorInfoW(monitor, &raw mut info).as_bool();
+        let asking = GetWindowLongPtrW(window, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0;
+        if !known || asking {
+            return false;
+        }
+        window
+    };
+    let (wide, tall) = (rect.right - rect.left, rect.bottom - rect.top);
+    let area = info.rcWork;
+    let corners = [
+        (area.right - wide, area.bottom - tall),
+        (area.left, area.bottom - tall),
+        (area.right - wide, area.top),
+        (area.left, area.top),
+    ];
+    let free = |(left, top): &(i32, i32)| {
+        const NEAR: i32 = 24;
+        x < left - NEAR || x > left + wide + NEAR || y < top - NEAR || y > top + tall + NEAR
+    };
+    let Some((left, top)) = corners.into_iter().find(free) else {
+        return false;
+    };
+    // SAFETY: moves our own window and nothing else.
+    unsafe {
+        SetWindowPos(
+            window,
+            None,
+            left,
+            top,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        )
+    }
+    .is_ok()
 }
 
 /// Opens a file, folder, program or link as if double-clicked.

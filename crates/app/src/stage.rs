@@ -699,11 +699,11 @@ impl Stage {
             Cheer::Poke(turn) => match turn % 3 {
                 0 => {
                     f.eyes = Eyes::Happy;
-                    f.arms = [0.0, if (p * 12.0) as u8 % 2 == 0 { 3.0 } else { 2.0 }];
+                    f.arms = [0.0, if ((p * 12.0) as u8).is_multiple_of(2) { 3.0 } else { 2.0 }];
                     f.prop = Some(Prop::Heart(p));
                 }
                 1 => {
-                    f.facing = if (p * 7.0) as u8 % 2 == 0 { 1.0 } else { -1.0 };
+                    f.facing = if ((p * 7.0) as u8).is_multiple_of(2) { 1.0 } else { -1.0 };
                     f.arms = [2.0, 2.0];
                     f.legs = Legs::Tuck;
                     f.lift = hops(1.0, 30.0);

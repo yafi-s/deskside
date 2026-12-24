@@ -5,6 +5,7 @@
 //! command and ends with Deskside.
 
 use std::io::{BufRead as _, BufReader, Write as _};
+use std::path::Path;
 use std::process::{Child, ChildStdin, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Mutex, PoisonError};
@@ -81,15 +82,19 @@ static READER: Mutex<Option<Reader>> = Mutex::new(None);
 
 /// Everything in a command and in the commands inside it. `None` when it
 /// cannot be read, which must count as the worst case.
-pub fn read(command: &str) -> Option<Reading> {
+///
+/// `folder` is where it will run, to find the scripts that it starts.
+pub fn read(command: &str, folder: &Path) -> Option<Reading> {
     let mut whole = once(command)?;
     let mut inner: Vec<(String, u8)> = whole.nested.drain(..).map(|n| (n, 1)).collect();
+    inner.extend(scripts(&whole, folder).map(|text| (text, 1)));
     while let Some((text, depth)) = inner.pop() {
         if depth > DEPTH {
             return None;
         }
         let mut part = once(&text)?;
         inner.extend(part.nested.drain(..).map(|n| (n, depth + 1)));
+        inner.extend(scripts(&part, folder).map(|text| (text, depth + 1)));
         whole.commands.append(&mut part.commands);
         whole.calls.append(&mut part.calls);
         whole.sets.append(&mut part.sets);
@@ -99,6 +104,27 @@ pub fn read(command: &str) -> Option<Reading> {
         whole.strings.append(&mut part.strings);
     }
     Some(whole)
+}
+
+/// The PowerShell scripts that a command starts, as they are on disk now.
+fn scripts(reading: &Reading, folder: &Path) -> impl Iterator<Item = String> {
+    const LARGEST: u64 = 1024 * 1024;
+    let found: Vec<String> = reading
+        .commands
+        .iter()
+        .map(|c| c.raw.trim_matches(['"', '\'']))
+        .filter(|raw| raw.to_lowercase().ends_with(".ps1"))
+        .map(|raw| {
+            let path = folder.join(raw);
+            let small = std::fs::metadata(&path).is_ok_and(|m| m.len() <= LARGEST);
+            // What cannot be read here is handed on as something unreadable.
+            small.then(|| std::fs::read(&path).ok()).flatten().map_or_else(
+                || "(".to_owned(),
+                |bytes| crate::textfile::TextFile::decode(&bytes).map_or_else(|| "(".to_owned(), |t| t.text),
+            )
+        })
+        .collect();
+    found.into_iter()
 }
 
 fn once(command: &str) -> Option<Reading> {
@@ -186,10 +212,28 @@ mod tests {
                 });
             }
         });
-        let reading = read("echo hello > b.txt").unwrap();
+        let reading = read("echo hello > b.txt", Path::new(".")).unwrap();
         assert_eq!(reading.writes, ["b.txt"]);
-        let inner = read("cmd /c \"rd /s /q C:\\x\"").unwrap();
+        let inner = read("cmd /c \"rd /s /q C:\\x\"", Path::new(".")).unwrap();
         assert!(inner.commands.len() >= 2, "{inner:?}");
+    }
+
+    #[test]
+    fn scripts_are_read_too() {
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("fix me.ps1"), "Remove-Item C:\\Users -Recurse").unwrap();
+        let reading = read("& '.\\fix me.ps1' -Verbose", folder.path()).unwrap();
+        assert!(
+            reading
+                .commands
+                .iter()
+                .any(|c| c.name.as_deref() == Some("remove-item")),
+            "{reading:?}"
+        );
+        assert!(
+            read(".\\missing.ps1", folder.path()).is_none(),
+            "a script that cannot be read"
+        );
     }
 
     #[test]

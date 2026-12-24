@@ -1,19 +1,11 @@
 # Reads PowerShell commands with PowerShell's own parser and reports what they
-# contain, so that risk.rs can decide about them. It never runs any of them.
+# contain, so that effect.rs can decide about them. It never runs any of them.
 #
-# Deskside starts "powershell.exe -NoProfile -NonInteractive -Command <loader>"
-# once and writes this file to it, followed by the requests. The loader is
-#
-#   $full = $ExecutionContext.SessionState.LanguageMode -eq 'FullLanguage';
-#   $input | ForEach-Object {
-#     if ($ready) { if ($full) { Write-Answer $_ } else { '{"ok":false}' } }
-#     elseif ($_ -cne '#end') { $text += $_ + [char]10 }
-#     else { $ready = $true; if ($full) { . ([scriptblock]::Create($text)) } } }
-#
-# A request is one line: base64 of the command as UTF-8. The answer is one line
-# of ASCII JSON, {"ok":false} if the command could not be read for any reason.
-# On a locked-down PC (constrained language) the parser is out of reach, so the
-# loader answers that to everything.
+# inspect.rs starts one hidden PowerShell with a small loader, writes this file
+# to it up to the line "#end", and then the requests: base64 of a command as
+# UTF-8, one on each line. The answer is one line of ASCII JSON, {"ok":false} if
+# the command could not be read for any reason. On a locked-down PC (constrained
+# language) the parser is out of reach and the loader answers for this file.
 #
 # Neither this text nor a command may go on the command line instead: Windows'
 # virus protection judges command lines and stops some for the words in them.
@@ -62,8 +54,9 @@ initialize-volume=format-volume flush-volume=write-volumecache inmo=install-modu
 }
 
 # Merely parsing these loads modules or assemblies, so they are never parsed.
-# Only a keyword where a statement can begin counts, not the word in a text.
-$loads = '(?i)(?<=(?:^|[;{}()\]&|=>\n\r])\s*)(?:using(?>\s+|`|<#[\s\S]*?#>|#[^\n]*)+(?:module|assembly)|(?:configuration|workflow)[\s`<#])'
+# Only a keyword where a statement can begin counts, not the word in a text or
+# the key in @{ Configuration = 1 }. A name in brackets may follow directly.
+$loads = '(?i)(?<=(?:^|[;{}()\]&|=>\n\r])\s*)(?:using(?>\s+|`|<#[\s\S]*?#>|#[^\r\n]*)+(?:module|assembly)|(?:configuration|workflow)(?![\w.:*/\\-]|\s*=))'
 
 function ConvertTo-Text($value) {
     if ($null -eq $value) { return 'null' }
@@ -92,7 +85,9 @@ function New-Value([string]$text, [bool]$constant, $ast) { @{ text = $text; cons
 function Get-Inner($ast) {
     while ($true) {
         $kind = $ast.GetType().Name
-        if ($kind -eq 'ParenExpressionAst') { $line = $ast.Pipeline }
+        if ($kind -eq 'CommandExpressionAst' -and -not $ast.Redirections.Count) { $ast = $ast.Expression; continue }
+        elseif ($kind -eq 'PipelineAst') { $line = $ast }
+        elseif ($kind -eq 'ParenExpressionAst') { $line = $ast.Pipeline }
         elseif ($kind -eq 'ArrayExpressionAst' -and $ast.SubExpression.Statements.Count -eq 1) {
             $line = $ast.SubExpression.Statements[0]
         }
@@ -124,7 +119,7 @@ function Get-Values($ast) {
         'VariableExpressionAst' {
             $name = $inner.VariablePath.UserPath
             # Show what @name holds, when it is written out in this command.
-            if ($inner.Splatted -and $tables[$name]) { return New-Value $tables[$name] $false $inner }
+            if ($inner.Splatted -and $tables[$name]) { return New-Value $tables[$name].text $false $inner }
             if (-not $inner.Splatted -and $name -in 'true', 'false', 'null') {
                 return New-Value ('$' + $name.ToLowerInvariant()) $true $inner
             }
@@ -133,9 +128,39 @@ function Get-Values($ast) {
     New-Value $ast.Extent.Text $false $inner
 }
 
+# What an element of a command passes on. After --% the rest of the line is one
+# element, which programs receive as separate words.
+function Get-Given($element) {
+    $all = $element.Parent.CommandElements
+    if ($element.StringConstantType -eq 'BareWord') {
+        if ($element.Value -eq '--%') { return }
+        if ($all.Count -gt 2 -and $all[-1] -eq $element -and $all[-2].Extent.Text -eq '--%') {
+            foreach ($word in [regex]::Matches($element.Value, '(?:[^\s"]|"[^"]*"?)+')) {
+                New-Value $word.Value.Replace('"', '') ($name -eq 'cmd' -or $word.Value -notmatch '%[^%]+%') $element
+            }
+            return
+        }
+    }
+    Get-Values $element
+}
+
+# The options in a table that is written out in this command and given as @name.
+function Get-Splatted($command) {
+    foreach ($element in $command.CommandElements) {
+        if (-not $element.Splatted) { continue }
+        foreach ($pair in $tables[$element.VariablePath.UserPath].pairs) {
+            $items = @(Get-Values $pair[1])
+            $known = $items.Count -eq 1 -and $items[0].constant
+            @{ name = $pair[0]; value = $(if ($known) { $items[0].text }); constant = $known; items = $items }
+        }
+    }
+}
+
 function Resolve-Name([string]$written) {
-    $name = $written.ToLowerInvariant()
+    # Windows ignores dots and spaces at the end of a file name.
+    $name = $written.ToLowerInvariant() -replace '(?<=[^. \\/])[. ]+$', ''
     $leaf = $name -replace '^.*[\\/]', ''
+    if ($leaf -match '~\d+\.(exe|com|cmd|bat)$') { throw 'a shortened name could be any program' }
     $base = $leaf -replace '\.(exe|com|cmd|bat)$', ''
     if (-not $base) { return $name }
     $folder = $name.Substring(0, $name.Length - $leaf.Length)
@@ -144,7 +169,7 @@ function Resolve-Name([string]$written) {
         return $base -replace '-(app|msix)(package|volume)', '-appx$2'
     }
     # A program file that is called like a cmdlet must not pass for that cmdlet.
-    if ($base -match '^(get|select|sort|where|foreach|format|measure|group|compare|test|out|write|convert\w*|join|split|resolve|show|find|wait|import|export)-') {
+    if ($base -match '^(get|set|new|add|clear|push|pop|start|receive|select|sort|where|foreach|format|measure|group|compare|test|out|write|convert\w*|join|split|resolve|show|find|wait|import|export|update|debug|tee)-') {
         return $name
     }
     $base
@@ -159,57 +184,86 @@ function Get-Words($command) {
             New-Value $element.Extent.Text (-not $element.Argument -or (Get-Values $element.Argument).constant -eq $true)
             continue
         }
-        foreach ($value in Get-Values $element) {
+        foreach ($value in Get-Given $element) {
             if ($value.ast.GetType().Name -eq 'ScriptBlockExpressionAst') { New-Value $value.text.Substring(1, $value.text.Length - 2).Trim() $true $value.ast }
-            elseif ($value.text -ne '--%') { $value }
+            else { $value }
         }
     }
 }
 
-# The text of all these words, or nothing if part of it is not known.
+# The text of all these words. If part of it is not known, none of it counts.
 function Join-Known($words) {
-    foreach ($word in $words) { if (-not $word.constant) { return } }
-    if ($words) { @(foreach ($word in $words) { $word.text }) -join ' ' }
+    foreach ($word in $words) { if (-not $word.constant) { throw 'unknown text for a shell' } }
+    @(foreach ($word in $words) { $word.text }) -join ' '
 }
 
 # cmd reads a line differently. This rewrites it so that PowerShell's parser
 # sees the same commands. What it still cannot read is reported as unread.
 function ConvertFrom-CmdLine([string]$line) {
+    # cmd takes the first and the last quote away, except around a program.
+    if ($line -notmatch '(?i)^"[a-z]:\\[^"&<>()@^|]+\.(exe|com|bat|cmd)"[^"&<>()@^|]*$') { $line = $line -replace '(?s)^"(.*)"', '$1' }
+    # A quote that does not count, and text put together by cmd itself.
+    if ($line -match '\^"|%[\w()]+:[^%]*%') { throw 'unknown text for cmd' }
+    foreach ($known in [regex]::Matches($line, '%([\w()]+)%')) {
+        $name = [regex]::Escape($known.Groups[1].Value)
+        if ($whole -match "env:$name\}?\s*\+?=|\b(set|new|add)(-item|-content|env\w+|\s)[^;&\r\n]{0,40}?\b$name") { throw 'a variable with a new text' }
+    }
     # Ordinary characters in cmd that would hide text from PowerShell.
-    $line = $line -replace "--%|['#``\u2018-\u201F]", '_' -replace '\^', ''
-    $line = $line -replace '&&|\|\||(?<![<>])&', ';' -replace '%([^%\s]+)%', '$${env:$1}'
+    $line = $line -replace "--%|['#``$\u2018-\u201F]|(?<=\S\s*)@(?=[({`"])", '_' -replace '\^', ''
+    $line = $line -replace '&&|\|\||(?<![<>])&', ';' -replace '%([\w()]+)%', '$${env:$1}'
+    # Where a command begins: "@call rd/s/q x" is "rd /s /q x", and a quoted
+    # name is a program and not a text.
+    $line = $line -replace '(?i)(^|[;|(\r\n])(?:[\s@,=]|call(?=[\s@,=]))+', '$1'
+    $line = $line -replace '(?i)(^|[;|(\r\n])(cd|chdir|copy|del|dir|echo|erase|md|mkdir|move|rd|ren|rename|rmdir|set|start|type)(?=[\\.:,=+"])[,=]?', '$1$2 '
+    $line = $line -replace '(^|[;|(\r\n])([^\s;|("/]+)(?=/)', '$1$2 ' -replace '(?i)(?<=\s(?:/[a-z])+)(?=/)', ' '
     # Programs in cmd, but aliases in PowerShell.
-    $line -replace '(?i)(^|[;|(])([\s@]*)(sc|curl|wget|where|sort|fc|write|mount)(?=\s|$)', '$1$2$3.exe' -replace '(^|[;|(])\s*@', '$1'
+    $line -replace '(?i)(^|[;|(\r\n])(sc|curl|wget|where|sort|fc|write|mount)(?=\s|$)', '$1$2.exe' -replace '(^|[;|(\r\n])(?=["$])', '$1& '
 }
 
-# The command line inside a call of another shell.
+# The command line inside a call of another shell. A shell by itself counts as
+# harmless in effect.rs, so text that it runs but that is not known here throws.
 function Get-ShellText([string]$shell, $words) {
     for ($i = 0; $i -lt $words.Count; $i++) {
-        $word = $words[$i].text
+        $word = $words[$i].text.Trim()
         if ($shell -eq 'cmd') {
-            if ($word -notmatch '^(?s)(\s*/[adefqstuv][^/\s]*)*\s*/[ckr](.*)$') { continue }
-            $words[$i] = New-Value $Matches[2] $words[$i].constant
-            $text = Join-Known $words[$i..$words.Count]
-            if ($text) { ConvertFrom-CmdLine ($text.Trim() -replace '^"(.*)"$', '$1') }
-            return
-        }
-        if ($word -match '^(?:[-\u2013-\u2015]{1,2}|/)(\w+)$') {
-            $option = $Matches[1]
-            if ('file' -like "$option*" -or $option -match '^(e|ec|en.*)$') { return }
-            if ('command' -notlike "$option*") {
-                if ($option -notmatch '^(no|sta$|mta$|i$|interactive|l$|login)') { $i++ }   # The next word is its value.
+            if (-not $words[$i].constant) { throw 'unknown text for cmd' }
+            if ($word -notmatch '^(?s)((?:\s*/[adefqstuv][^/\s]*)*)\s*/[ckr](.*)$') {
+                if ($word -notmatch '^(\s*/[?adefqstuv][^/\s]*)+$') { throw 'an unknown option for cmd' }
                 continue
             }
-            $i++
+            $words[$i] = New-Value $Matches[2] $true
+            for ($n = $i + 1; $n -lt $words.Count; $n++) {
+                if ($words[$n].text -match '(?i)^[a-z]:\\[^"]* [^"]*\.(exe|com|bat|cmd)$') { $words[$n].text = '"' + $words[$n].text + '"' }
+            }
+            $line = (Join-Known $words[$i..$words.Count]).Trim()
+            if ($line.Contains('!') -and $command.Extent.Text -match '/v') { throw 'variables that cmd fills in later' }
+            return ConvertFrom-CmdLine $line
         }
-        elseif ($shell -eq 'pwsh') { return }   # It takes this for a script file.
-        $text = if ($i -lt $words.Count) { Join-Known $words[$i..$words.Count] }
-        if ($text -ne '-') { $text }   # "-" means: read commands from the input.
-        return
+        $isFile = $shell -eq 'pwsh'   # What it takes a word without an option for.
+        if ($word -match '^(?:[-\u2013-\u2015]{1,2}|/)([\w?]+)$') {
+            $option = $Matches[1]
+            if ($option -match '^(nol|noe|nop|noni|sta$|mta$|h$|help$|\?)' -or ($isFile -and $option -match '^(i|interactive|l|login)$')) { continue }
+            if ($option -match '^(ex\w*|ep|w|win\w*|wo\w*|wd|v|ver\w*|i|in\w*|if|o|out\w*|of|psc\w*|conf\w*|cus\w*)$') {
+                # The next word is its value. An option that this version does
+                # not have would make both of them the beginning of a command.
+                if (++$i -lt $words.Count -and (-not $words[$i].constant -or $words[$i].text -match '[;|&(){}\r\n]')) { throw 'an odd value' }
+                continue
+            }
+            $isFile = 'file' -like "$option*"
+            if (-not $isFile -and 'command' -notlike "$option*") { throw 'encoded text or an unknown option' }
+            if (++$i -ge $words.Count) { return }
+        }
+        if (-not $isFile) {
+            $text = Join-Known $words[$i..$words.Count]
+            if ($text -eq '-') { throw 'reads its commands from the input' }
+            return $text
+        }
+        if ($words[$i].constant) { return "& '" + $words[$i].text.Replace("'", "''") + "'" }
+        return '& ' + $words[$i].text
     }
 }
 
-# Command text handed to another shell or to Invoke-Expression, if it is known.
+# Command text handed to another shell or to Invoke-Expression.
 function Get-Nested([string]$name, $command, $params, $words) {
     if ($name -in $shells) { return Get-ShellText $name $words }
     if ($name -eq 'invoke-expression') {
@@ -224,16 +278,18 @@ function Get-Nested([string]$name, $command, $params, $words) {
         if (-not $code -and $line.Count -gt 1 -and $line[1] -eq $command -and $line[0].GetType().Name -eq 'CommandExpressionAst') {
             $code = @(Get-Values $line[0].Expression)
         }
+        # Unknown code needs no error here: effect.rs never trusts this command.
+        if (@(foreach ($part in $code) { $part.constant }) -contains $false) { return }
         return Join-Known $code
     }
     # Start-Process cmd '/c ...' is a call of that shell too.
+    $words = @($words) + @(foreach ($p in Get-Splatted $command) { if ('filepath' -like "$($p.name)*") { $p.items } })
     for ($i = 0; $i -lt $words.Count; $i++) {
         $shell = if ($words[$i].ast) { Resolve-Name $words[$i].text }
         if ($shell -notin $shells) { continue }
         $given = @(foreach ($p in $params) { if ($p.name -like 'a*') { $p.items } })
         if (-not $given) { for ($i++; $i -lt $words.Count -and $words[$i].ast; $i++) { $given += $words[$i] } }
-        $text = Join-Known $given
-        if ($text) { "$shell $text" }
+        if ($given) { "$shell " + (Join-Known $given) }
         return
     }
 }
@@ -250,7 +306,7 @@ function Read-Command($command) {
     $values = @()
     $params = @(for ($i = 1; $i -lt $elements.Count; $i++) {
         $given = $elements[$i]
-        if ($given.GetType().Name -ne 'CommandParameterAst') { $values += @(Get-Values $given); continue }
+        if ($given.GetType().Name -ne 'CommandParameterAst') { $values += @(Get-Given $given); continue }
         $param = $given.ParameterName.ToLowerInvariant()
         $given = $given.Argument
         if ($given) { $values += @(Get-Values $given) }
@@ -259,15 +315,26 @@ function Read-Command($command) {
         # A list has no single value; its parts are in "items".
         $known = $items.Count -eq 1 -and $items[0].constant
         @{ name = $param; value = $(if ($known) { $items[0].text }); constant = $known; items = $items }
-    })
+    }) + @(Get-Splatted $command)
+    foreach ($p in $params) {
+        # "-OutVariable function:x" fills more than ordinary variables.
+        if ($p.name -match '^([oewip]v|sv|(out|error|warning|information|session)v\w*|pi\w*|var\w*)$') { foreach ($item in $p.items) { Read-Variable $item.text } }
+    }
+    # effect.rs knows shells by their names only.
+    if ($name -in 'set-alias', 'new-alias' -or ($name -in 'set-item', 'new-item', 'set-content' -and $command.Extent.Text -match 'alias:')) {
+        foreach ($item in $values + @(foreach ($p in $params) { $p.items })) { if ((Resolve-Name $item.text) -in $shells) { throw 'a new name for a shell' } }
+    }
     $op = @{ Ampersand = '&'; Dot = '.' }[[string]$command.InvocationOperator]
-    $runs = $name -in $shells -or $name -eq 'invoke-expression' -or
-        ($name -eq 'start-process' -and @(foreach ($v in $values) { if ((Resolve-Name $v.text) -in $shells) { $v } }))
-    $texts = @(if ($runs) { Get-Nested $name $command $params @(Get-Words $command) })
-    foreach ($text in $texts) { $found.nested.Add($text) }
-    # "unread": this runs further commands, but which ones is not known here.
-    $found.commands.Add(@{ name = $name; raw = $raw; op = [string]$op; params = $params; args = $values
-            unread = [bool]$runs -and -not $texts })
+    if ($name -in $shells -or $name -in 'invoke-expression', 'start-process') {
+        $words = @(Get-Words $command)
+        $texts = @(foreach ($text in Get-Nested $name $command $params $words) { if ($text) { $text } })
+        foreach ($text in $texts) { $found.nested.Add($text) }
+        # A shell in a pipe without a text of its own runs what it is fed, and so
+        # does one that stays open after its text.
+        $stays = @(foreach ($word in $words) { $word.text }) -match $(if ($name -eq 'cmd') { '^\s*(/\w[^/\s]*\s*)*/k' } else { '^\s*[-\u2013-\u2015/]+noe' })
+        if ((-not $texts -or $stays) -and $name -in $shells -and $command.Parent.PipelineElements[0] -ne $command) { throw 'fed from a pipe' }
+    }
+    $found.commands.Add(@{ name = $name; raw = $raw; op = [string]$op; params = $params; args = $values })
 }
 
 function Read-Call($call) {
@@ -276,28 +343,57 @@ function Read-Call($call) {
     $member = if ($call.Member.GetType().Name -eq 'StringConstantExpressionAst') { $call.Member.Value.ToLowerInvariant() }
     $given = @(foreach ($argument in $call.Arguments) { Get-Values $argument })
     $runs = $member -in 'newscriptblock', 'invokescript', 'addscript' -or ($member -eq 'create' -and $target -match '(^|\.)scriptblock$')
-    $known = $runs -and $given -and $given[0].constant
-    if ($known) { $found.nested.Add($given[0].text) }
-    $found.calls.Add(@{ target = "$target"; static = $call.Static; member = $member; args = $given; unread = $runs -and -not $known })
+    if ($runs -and $given -and $given[0].constant) { $found.nested.Add($given[0].text) }
+    if ($member -eq 'addcommand' -and $given -and $given[0].constant) { $found.nested.Add("& '" + $given[0].text.Replace("'", "''") + "'") }
+    $found.calls.Add(@{ target = "$target"; static = $call.Static; member = $member; args = $given })
+    # $files.ForEach('Delete', $true) calls that method on each of them.
+    if ($member -eq 'foreach' -and $given -and $given[0].ast.GetType().Name -notin 'ScriptBlockExpressionAst', 'TypeExpressionAst') {
+        $named = if ($given[0].constant) { $given[0].text.ToLowerInvariant() }
+        $found.calls.Add(@{ target = ''; static = $false; member = $named; args = @($given | & { process { if ($_ -ne $given[0]) { $_ } } }) })
+    }
+}
+
+# class A : B { A() : base('x') { } } makes a B.
+function Read-Base($call) {
+    $given = @(foreach ($argument in $call.Arguments) { Get-Values $argument })
+    for ($class = $call; $class -and $class.GetType().Name -ne 'TypeDefinitionAst'; $class = $class.Parent) { }
+    if ($given -and $class.BaseTypes.Count) {
+        $found.calls.Add(@{ target = $class.BaseTypes[0].TypeName.FullName; static = $true; member = 'new'; args = $given })
+    }
+}
+
+# Notes a variable that gets a value, unless it is an ordinary one: with a drive
+# in its name it can be a file, a function or an alias, and the default
+# parameters silently change what later commands do.
+function Read-Variable([string]$variable) {
+    if (-not [System.Management.Automation.VariablePath]::new($variable).IsVariable -or $variable -like '*PSDefaultParameterValues') { $found.sets.Add('$' + $variable) }
 }
 
 # Notes an assignment, unless it only fills an ordinary variable.
 function Read-Target($left) {
-    $left = Get-Inner $left
-    $kind = $left.GetType().Name
+    while ($true) {
+        $left = Get-Inner $left
+        $kind = $left.GetType().Name
+        if ($kind -notin 'ConvertExpressionAst', 'AttributedExpressionAst') { break }
+        $left = $left.Child
+    }
     if ($kind -eq 'ArrayLiteralAst') { foreach ($part in $left.Elements) { Read-Target $part } }
-    elseif ($kind -in 'ConvertExpressionAst', 'AttributedExpressionAst') { Read-Target $left.Child }
-    # Setting the default parameters silently changes what later commands do.
-    elseif ($kind -ne 'VariableExpressionAst' -or -not $left.VariablePath.IsVariable -or
-        $left.VariablePath.UserPath -like '*PSDefaultParameterValues') { $found.sets.Add($left.Extent.Text) }
+    elseif ($kind -eq 'VariableExpressionAst') { Read-Variable $left.VariablePath.UserPath }
+    else { $found.sets.Add($left.Extent.Text) }
 }
 
+# A long text is reported in pieces that overlap, so that no word is lost.
 function Add-String([string]$text) {
-    if ($text.Length -gt 500) {
+    for ($from = 0; $from -lt $text.Length; $from += 440) {
         # Half of a surrogate pair would not be valid JSON.
-        $text = $text.Substring(0, $(if ([char]::IsHighSurrogate($text[499])) { 499 } else { 500 }))
+        if ([char]::IsLowSurrogate($text[$from]) -and $from) { $from-- }
+        $length = [math]::Min(500, $text.Length - $from)
+        if ([char]::IsHighSurrogate($text[$from + $length - 1])) { $length-- }
+        $part = $text.Substring($from, $length)
+        if ($seen.Add($part)) { $found.strings.Add($part) }
+        if ($from + $length -ge $text.Length) { break }
     }
-    if ($text -and $found.strings.Count -lt 200 -and -not $found.strings.Contains($text)) { $found.strings.Add($text) }
+    if ($found.strings.Count -gt 2000) { throw 'too much to report' }
 }
 
 # Of "a $b c" only the parts around the variables are known.
@@ -315,44 +411,70 @@ function Read-Expandable($node) {
 }
 
 function Read-All([string]$text) {
-    if ($text -match $loads) { throw 'loads code' }
+    if ($text -match $loads -or $text.Contains([char]0)) { throw 'loads code, or takes forever' }
+    $whole = $text
     $clock = [System.Diagnostics.Stopwatch]::StartNew()
     $tokens = $errors = $null
     $tree = [System.Management.Automation.Language.Parser]::ParseInput($text, [ref]$tokens, [ref]$errors)
     if ($errors.Count) { throw 'cannot be read' }
     $script:size = 0
     $tables = @{}
+    $seen = [System.Collections.Generic.HashSet[string]]::new()
     $found = @{ ok = $true }
     foreach ($key in 'commands', 'calls', 'sets', 'writes', 'env', 'functions', 'types', 'strings', 'nested') {
         $found[$key] = [System.Collections.Generic.List[object]]::new()
     }
     $nodes = $tree.FindAll({ $true }, $true)
+    $depth = [System.Collections.Generic.Dictionary[object, int]]::new()
     foreach ($node in $nodes) {
-        if ($node.GetType().Name -eq 'AssignmentStatementAst' -and $node.Right.Expression -is [System.Management.Automation.Language.HashtableAst] -and
-            $node.Left.VariablePath) { $tables[$node.Left.VariablePath.UserPath] += $node.Right.Extent.Text }
+        # Lists in lists by the hundred would take forever, or end PowerShell.
+        $level = if ($node.Parent) { $depth[$node.Parent] + 1 } else { 0 }
+        if ($level -gt 400) { throw 'too deep' }
+        $depth[$node] = $level
+        if ($node.GetType().Name -eq 'AssignmentStatementAst') { Read-Table $node }
     }
     foreach ($node in $nodes) {
         if ($clock.ElapsedMilliseconds -gt 3000) { throw 'takes too long' }
         switch ($node.GetType().Name) {
             'CommandAst' { Read-Command $node }
             'InvokeMemberExpressionAst' { Read-Call $node }
+            'BaseCtorInvokeMemberExpressionAst' { Read-Base $node }
             'AssignmentStatementAst' { Read-Target $node.Left }
+            'ForEachStatementAst' { Read-Target $node.Variable }
+            'DataStatementAst' { if ($node.Variable) { Read-Variable $node.Variable } }
             'UnaryExpressionAst' { if ($node.TokenKind -match 'PlusPlus|MinusMinus') { Read-Target $node.Child } }
             'FileRedirectionAst' {
                 $to = @(Get-Values $node.Location)[0].text
                 if ($to -notin '$null', 'nul') { $found.writes.Add($to) }
             }
             'VariableExpressionAst' {
+                if ($node.VariablePath.UserPath -like '*PSDefaultParameterValues') { Read-Variable $node.VariablePath.UserPath }
                 if ($node.VariablePath.DriveName -eq 'env') { $found.env.Add($node.VariablePath.UserPath.Substring(4).ToLowerInvariant()) }
             }
-            'FunctionDefinitionAst' { $found.functions.Add(($node.Name.ToLowerInvariant() -replace '^(global|script|local|private):', '')) }
+            # The methods of a class are no commands.
+            'FunctionDefinitionAst' { if ($node.Parent.GetType().Name -ne 'FunctionMemberAst') { $found.functions.Add(($node.Name.ToLowerInvariant() -replace '^(global|script|local|private):', '')) } }
             { $_ -in 'TypeExpressionAst', 'TypeConstraintAst' } { $found.types.Add($node.TypeName.FullName.ToLowerInvariant()) }
             'StringConstantExpressionAst' { Add-String $node.Value }
             'ExpandableStringExpressionAst' { Read-Expandable $node }
         }
     }
-    foreach ($key in 'env', 'types', 'nested') { $found[$key] = @([System.Linq.Enumerable]::Distinct($found[$key])) }
+    foreach ($key in 'sets', 'env', 'types', 'nested') { $found[$key] = @([System.Linq.Enumerable]::Distinct($found[$key])) }
     ConvertTo-Text $found
+}
+
+# Remembers $a = @{ b = 1 }, $a.b = 1 and $a['b'] = 1, for a later @a.
+function Read-Table($set) {
+    $left = $set.Left
+    $right = Get-Inner $set.Right
+    while ($left.GetType().Name -eq 'ConvertExpressionAst') { $left = $left.Child }
+    while ($right.GetType().Name -eq 'ConvertExpressionAst') { $right = $right.Child }
+    $key = switch ($left.GetType().Name) { 'MemberExpressionAst' { $left.Member; $left = $left.Expression } 'IndexExpressionAst' { $left.Index; $left = $left.Target } }
+    if (-not $left.VariablePath -or (-not $key -and $right.GetType().Name -ne 'HashtableAst')) { return }
+    $table = $tables[$left.VariablePath.UserPath]
+    if (-not $table) { $table = $tables[$left.VariablePath.UserPath] = @{ text = ''; pairs = [System.Collections.Generic.List[object]]::new() } }
+    if ($key) { $table.pairs.Add(@(@(Get-Values $key)[0].text.ToLowerInvariant(), $set.Right)); return }
+    $table.text += $set.Right.Extent.Text
+    foreach ($pair in $right.KeyValuePairs) { $table.pairs.Add(@(@(Get-Values $pair.Item1)[0].text.ToLowerInvariant(), $pair.Item2)) }
 }
 
 function Write-Answer([string]$line) {

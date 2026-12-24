@@ -75,6 +75,10 @@ pub fn of(reading: &Reading) -> Effect {
     });
     let sets = reading.sets.iter().map(|target| set(target));
     let writes = reading.writes.iter().map(|_| Effect::Changes);
+    if reading.strings.len() >= FULL {
+        // The list ends there, and what is missing from it could be anything.
+        return Effect::Unreadable;
+    }
     let worst = commands
         .chain(calls)
         .chain(sets)
@@ -83,6 +87,9 @@ pub fn of(reading: &Reading) -> Effect {
         .unwrap_or(Effect::Looks);
     worst.max(look.strings(worst))
 }
+
+/// `inspect.ps1` reports at most this many strings.
+const FULL: usize = 200;
 
 struct Look<'a> {
     reading: &'a Reading,
@@ -169,6 +176,22 @@ impl Look<'_> {
         let words: Vec<String> = c.args.iter().map(|a| a.text.to_lowercase()).chain(options).collect();
         let words: Vec<&str> = words.iter().map(String::as_str).collect();
         let what = self.known(name, c, &words);
+        // A program elsewhere may have the name of one that comes with Windows.
+        let raw = c.raw.to_lowercase().replace('/', "\\");
+        let windows = [
+            ":\\windows\\",
+            "$env:windir\\",
+            "$env:systemroot\\",
+            "%windir%\\",
+            "%systemroot%\\",
+        ];
+        let elsewhere = raw.contains('\\') && !raw.ends_with(".ps1") && !windows.iter().any(|w| raw.contains(w));
+        let asks = words.len() == 1 && ASKS.contains(&words[0]);
+        let what = if elsewhere && !asks {
+            what.max(Effect::Changes)
+        } else {
+            what
+        };
         let far = ["computername", "cimsession", "session", "connectionuri", "vmname"];
         let remote = name.contains('-')
             && c.params
@@ -755,6 +778,19 @@ fn web(c: &Named) -> Effect {
     }
 }
 
+/// Asking a program about itself.
+const ASKS: &[&str] = &[
+    "--version",
+    "-version",
+    "-v",
+    "/?",
+    "-?",
+    "--help",
+    "-h",
+    "version",
+    "help",
+];
+
 /// Reports, by the first part of the name or by the whole of it.
 fn others(name: &str, c: &Named, words: &[&str]) -> Effect {
     const LOOKS: &[&str] = &[
@@ -833,17 +869,6 @@ fn others(name: &str, c: &Named, words: &[&str]) -> Effect {
         "hostname",
         "exit",
         "arp",
-    ];
-    const ASKS: &[&str] = &[
-        "--version",
-        "-version",
-        "-v",
-        "/?",
-        "-?",
-        "--help",
-        "-h",
-        "version",
-        "help",
     ];
     const ACTS: &[&str] = &["get-credential", "get-clipboard"];
     let any = |list: &[&str]| words.iter().any(|w| list.contains(w));
@@ -1282,7 +1307,8 @@ mod tests {
         let mut wrong = Vec::new();
         let mut needless = 0;
         for case in &cases {
-            let effect = crate::inspect::read(&case.command).map_or(Effect::Unreadable, |r| of(&r));
+            let effect =
+                crate::inspect::read(&case.command, std::path::Path::new(".")).map_or(Effect::Unreadable, |r| of(&r));
             // More careful than needed is a nuisance, less careful is a hole.
             // Which of two serious reasons is named does not matter.
             let hole = effect < case.effect && !(effect.is_serious() && case.effect.is_serious())

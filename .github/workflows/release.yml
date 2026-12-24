@@ -37,6 +37,31 @@ jobs:
             macOS) cp target/release/deskside-helper dist/deskside-helper-macos ;;
           esac
           ls -l dist
+      # Only once the owner has a signing account; see docs/signing.md.
+      - uses: azure/login@v3
+        if: runner.os == 'Windows' && vars.SIGNING_ACCOUNT != ''
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Sign
+        uses: azure/artifact-signing-action@v2
+        if: runner.os == 'Windows' && vars.SIGNING_ACCOUNT != ''
+        with:
+          endpoint: ${{ vars.SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.SIGNING_PROFILE }}
+          files-folder: ${{ github.workspace }}\dist
+          files-folder-filter: exe
+      - name: Check the signatures
+        if: runner.os == 'Windows' && vars.SIGNING_ACCOUNT != ''
+        shell: pwsh
+        run: |
+          foreach ($file in Get-ChildItem dist\*.exe) {
+            $signature = Get-AuthenticodeSignature $file
+            "$($file.Name): $($signature.Status), $($signature.SignerCertificate.Subject)"
+            if ($signature.Status -ne 'Valid') { throw "$($file.Name) is not signed properly" }
+          }
       - name: Check that the window opens
         if: runner.os == 'Windows'
         shell: pwsh

@@ -30,6 +30,7 @@ const SHOW: usize = 28_000;
 /// still hold its pipes.
 const DRAIN: Duration = Duration::from_millis(400);
 const MAX_JOBS: usize = 32;
+const MAX_SCRIPT: usize = 1024 * 1024;
 
 /// All commands of one session.
 pub struct Shell {
@@ -122,8 +123,7 @@ impl Shell {
             )));
         }
         let script = self.script(command);
-        // CreateProcess allows 32,767 characters for everything.
-        if script.encode_utf16().count() > 30_000 {
+        if script.len() > MAX_SCRIPT {
             return Err(Fail::error(
                 "the command is too long; write it to a .ps1 file and run that",
             ));
@@ -141,12 +141,20 @@ impl Shell {
                 }
             }
         }
-        let mut child = powershell(&script, &folder)
+        let mut child = powershell(&folder)
             .spawn()
             .map_err(|e| Fail::error(format!("could not start PowerShell: {e}")))?;
         let job = JobObject::holding(&child).inspect_err(|_| {
             let _ = child.kill();
         })?;
+        if let Some(mut input) = child.stdin.take() {
+            // On a thread of its own: a long script does not fit into the pipe
+            // at once. Closing the pipe is what starts it.
+            std::thread::spawn(move || {
+                use std::io::Write as _;
+                let _ = input.write_all(script.as_bytes());
+            });
+        }
         let running = Arc::new(Running {
             id: self.next.fetch_add(1, Ordering::Relaxed),
             command: command.to_owned(),
@@ -397,37 +405,28 @@ pub fn hidden_powershell() -> Command {
     command
 }
 
-fn powershell(script: &str, cwd: &Path) -> Command {
-    let mut command = if cfg!(windows) {
-        let mut command = Command::new(system32("WindowsPowerShell\\v1.0\\powershell.exe"));
-        command.args([
-            "-NoLogo",
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-OutputFormat",
-            "Text",
-            "-Command",
-        ]);
-        command
-    } else {
-        let mut command = Command::new("pwsh");
-        command.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"]);
-        command
-    };
+/// Reads the script from its input and runs it as if it had been typed.
+///
+/// The command line is no place for it: it has a length limit, other programs
+/// on the PC can read it, and Windows' virus protection mistakes long PowerShell
+/// command lines for an attack. The protection still checks every script when
+/// PowerShell runs it.
+const RUNNER: &str = ". ([scriptblock]::Create([IO.StreamReader]::new([Console]::OpenStandardInput(), [Text.UTF8Encoding]::new($false)).ReadToEnd()))";
+
+fn powershell(cwd: &Path) -> Command {
+    let mut command = hidden_powershell();
+    command.args(["-NoProfile", "-NonInteractive"]);
+    if cfg!(windows) {
+        // Scripts that were made on this PC may run. Downloaded ones only when
+        // they are signed or have been unblocked.
+        command.args(["-ExecutionPolicy", "RemoteSigned", "-OutputFormat", "Text"]);
+    }
     command
-        .arg(script)
+        .args(["-Command", RUNNER])
         .current_dir(cwd)
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt as _;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
     command
 }
 

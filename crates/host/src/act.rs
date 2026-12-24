@@ -104,7 +104,12 @@ pub fn plan(mut request: Request, cwd: &Path) -> Result<Plan> {
     }
     let found = weigh(&request)?;
     let effect = match &request {
-        Request::RunCommand { command, .. } => crate::inspect::read(command).map(|reading| crate::effect::of(&reading)),
+        Request::RunCommand {
+            command, cwd: folder, ..
+        } => {
+            let folder = folder.as_deref().map_or(cwd, Path::new);
+            crate::inspect::read(command, folder).map(|reading| crate::effect::of(&reading))
+        }
         _ => None,
     };
     Ok(Plan { request, effect, found })

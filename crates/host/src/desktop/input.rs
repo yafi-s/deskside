@@ -560,7 +560,14 @@ pub fn release_all() {
 
 fn check_target(x: i32, y: i32) -> Result<()> {
     // SAFETY: a pure lookup; null is handled by the callee.
-    check_window(unsafe { WindowFromPoint(POINT { x, y }) })
+    let window = unsafe { WindowFromPoint(POINT { x, y }) };
+    if !window.is_invalid() && is_ours(window) && super::screen::make_room(window, x, y) {
+        // What was under it is not what Claude saw there.
+        return Err(Fail::error(
+            "the Deskside window was in the way and has just moved aside; take a new look before you click there",
+        ));
+    }
+    check_window(window)
 }
 
 fn check_keyboard_target() -> Result<()> {
