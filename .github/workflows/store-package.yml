@@ -15,7 +15,9 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
-      - run: cargo build --release --locked -p deskside -p deskside-helper
+      # The Store version shows Deskside's own character.
+      - run: cargo build --release --locked -p deskside --no-default-features
+      - run: cargo build --release --locked -p deskside-helper
       - name: Package
         shell: powershell
         run: |

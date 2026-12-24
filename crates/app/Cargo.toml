@@ -26,9 +26,9 @@ windows = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Dw
 winresource = "0.1"
 
 [features]
-# Shows another character on the dock, from private/character.rs, which is not
-# shared with anyone.
-private-character = []
+default = ["claude-character"]
+# Shows Claude's own character on the dock. Without it, Deskside's.
+claude-character = []
 
 [dev-dependencies]
 chrono.workspace = true

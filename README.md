@@ -122,4 +122,4 @@ cargo test --workspace
 
 `Deskside.exe` is the friend's window and only builds on Windows. `deskside-helper` builds everywhere. The tests draw every screen of the window into `target/screens`.
 
-MIT licence. [Things made by others](docs/third-party.md).
+MIT licence. [Things made by others](docs/third-party.md). Deskside is a free hobby project. It is not made or endorsed by Anthropic; Claude and the little one on the dock belong to Anthropic.

@@ -12,7 +12,7 @@ For the owner of this repository. Checked against Microsoft's documentation on D
    - `real` is the one to submit. All four changes must say True, and "Something kept private" must say False.
    - `plain` lacks the `unvirtualizedResources` capability. If it gives the same result, the capability may not be needed, which would remove the biggest obstacle. Do not remove it on this evidence alone: the cloud machine is an administrator on Windows Server. Repeat the comparison on a normal Windows 11 account first. Otherwise Claude's repairs could silently have no effect.
 2. **Add a way to report bad AI output inside the app**, such as a "Report a problem" link in the window. Policy 11.16 requires a way to report, and the app has none today. The listing and the privacy page do mention one.
-3. **Do not build with `--features private-character`.** That character belongs to Anthropic. The workflow leaves it out. The same goes for screenshots.
+3. **Build with `--no-default-features`.** The character in the normal build belongs to Anthropic. The workflow does this. The same goes for screenshots.
 4. **Ask Anthropic.** Their [trademark guidelines](https://www.anthropic.com/legal/trademark-guidelines) want advance approval for uses of their marks. Write to marketing@anthropic.com that an independent, free, open source program says it works with Claude, and keep the answer.
 5. **Publish the privacy page.** Pushing `site/privacy.html` to `main` does it. Check that https://yafi-s.github.io/deskside/privacy.html opens.
 

@@ -15,11 +15,17 @@ pub const HALF: f32 = 26.0;
 pub const TALL: f32 = 54.0;
 
 const CLAY_DARK: Color32 = Color32::from_rgb(0xb9, 0x5f, 0x43);
+const SHADOW: Color32 = Color32::from_rgb(0xc7, 0x68, 0x4a);
+const BLUSH: Color32 = Color32::from_rgb(0xee, 0x9c, 0x84);
 
 /// Who he is.
 struct Kind {
     /// Rows of his body: how far in from the left, and how wide.
     rows: &'static [(f32, f32)],
+    /// How tall the body is.
+    tall: f32,
+    /// A round body has a shadow and cheeks.
+    shaded: bool,
     /// Left and right eye: place and size.
     eyes: [(f32, f32); 2],
     eye_tall: f32,
@@ -31,39 +37,49 @@ struct Kind {
     hat_at: (f32, f32),
 }
 
-// Another character for your own copy, from a file that is not shared.
-#[cfg(feature = "private-character")]
-include!("../private/character.rs");
+#[cfg(feature = "claude-character")]
+include!("claude.rs");
 
-/// Deskside's own: rounder, taller eyes, a green hat with a white bobble.
-#[cfg(not(feature = "private-character"))]
+/// Deskside's own: the round helper from the program's sign, with rosy cheeks
+/// and a knitted hat.
+#[cfg(not(feature = "claude-character"))]
 const KIND: Kind = Kind {
     rows: &[
+        (3.5, 5.0),
+        (2.5, 7.0),
         (2.0, 8.0),
+        (1.5, 9.0),
         (1.0, 10.0),
         (1.0, 10.0),
         (1.0, 10.0),
         (1.0, 10.0),
         (1.0, 10.0),
+        (1.0, 10.0),
+        (1.5, 9.0),
         (2.0, 8.0),
+        (2.5, 7.0),
     ],
-    eyes: [(4.0, 2.0), (7.0, 2.0)],
-    eye_tall: 2.0,
-    arms: 3.0,
-    reach: 1.0,
+    tall: 6.5,
+    shaded: true,
+    eyes: [(3.75, 2.25), (7.25, 2.25)],
+    eye_tall: 1.5,
+    arms: 2.5,
+    reach: 1.5,
     legs: [3.0, 4.0, 7.0, 8.0],
     hat: &[
-        ".........ww.........",
-        "........wwww........",
-        ".........ww.........",
-        ".......GGGGGG.......",
-        ".....GGgGGGgGGG.....",
-        "....GgGGGgGGGgGG....",
-        "....GGGgGGGgGGGg....",
-        "...wwwwwwwwwwwwww...",
-        "...wwwwwwwwwwwwww...",
+        "............bbb.....",
+        "...........bBwBb....",
+        "...........bwBBb....",
+        ".......bbbbbbbb.....",
+        ".....bbBBbBBbBBb....",
+        "....bBbBBbBBbBBbb...",
+        "...bbBBbBBbBBbBBBb..",
+        "...bBBbBBbBBbBBbBb..",
+        "..bbbbbbbbbbbbbbbbb.",
+        "..bBBbBBbBBbBBbBBbb.",
+        "...bbbbbbbbbbbbbbb..",
     ],
-    hat_at: (1.0, -4.0),
+    hat_at: (0.75, -4.0),
 };
 
 const SIGN: &[&str] = &[
@@ -142,7 +158,7 @@ fn ink(letter: u8) -> Option<Color32> {
         b'B' => Color32::from_rgb(0x5f, 0x97, 0xd0),
         b'b' => Color32::from_rgb(0x28, 0x57, 0x8d),
         b'G' => Color32::from_rgb(0x4f, 0x8f, 0x86),
-        b'g' if cfg!(feature = "private-character") => Color32::from_rgb(0xc9, 0xc6, 0xbb),
+        b'g' if cfg!(feature = "claude-character") => Color32::from_rgb(0xc9, 0xc6, 0xbb),
         b'g' => Color32::from_rgb(0xb9, 0xc4, 0xba),
         b'w' => IVORY,
         b'o' => Color32::from_rgb(0xc9, 0xc6, 0xbc),
@@ -268,7 +284,8 @@ pub fn blocks(figure: &Figure) -> Vec<Block> {
     let mut b = Blocks(Vec::with_capacity(160));
     let f = figure;
     let mirrored = f.facing < 0.0;
-    let rows = f32::from(u8::try_from(KIND.rows.len()).unwrap_or(6));
+    let count = f32::from(u8::try_from(KIND.rows.len()).unwrap_or(6));
+    let rows = KIND.tall;
     let up = f.lift / CELL;
     let (leg, blades) = match f.legs {
         Legs::Sit(_) => (0.0, 0.0),
@@ -321,11 +338,20 @@ pub fn blocks(figure: &Figure) -> Vec<Block> {
 
     let wider = f.squash.max(0.0) * 0.5;
     for (&(x, wide), row) in KIND.rows.iter().zip(0u8..) {
-        let top = head - f32::from(row) * tall / rows;
+        let top = head - f32::from(row) * tall / count;
         let x = side(x, wide) + lean_at(top) - wider;
-        b.put(x, top, wide + 2.0 * wider, tall / rows + 0.02, CLAY);
+        let wide = wide + 2.0 * wider;
+        b.put(x, top, wide, tall / count + 0.02, CLAY);
+        if KIND.shaded {
+            // The light comes from the upper left.
+            let low = f32::from(row) + 3.0 >= count;
+            b.put(x + wide - 1.0, top, 1.0, tall / count + 0.02, SHADOW);
+            if low {
+                b.put(x + 1.0, top, wide - 1.0, tall / count + 0.02, SHADOW);
+            }
+        }
     }
-    let edge = KIND.rows[2];
+    let edge = KIND.rows[KIND.rows.len() / 2];
     for (arm, raised) in f.arms.into_iter().enumerate() {
         let right = (arm == 1) != mirrored;
         let top = head - KIND.arms + raised;
@@ -335,6 +361,12 @@ pub fn blocks(figure: &Figure) -> Vec<Block> {
         b.put(x + lean_at(top) + outward, top, KIND.reach, 2.0, CLAY);
     }
 
+    if KIND.shaded {
+        for x in [2.25, 8.25] {
+            let place = side(x, 1.5) + lean_at(head) + f.glance.0;
+            b.put(place, head - KIND.eyes[0].1 - KIND.eye_tall, 1.5, 0.75, BLUSH);
+        }
+    }
     for (x, y) in KIND.eyes {
         let x = side(x, 1.0) + lean_at(head) + f.glance.0;
         let top = head - y - f.glance.1;
