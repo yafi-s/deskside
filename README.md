@@ -43,6 +43,12 @@ This is the real program, played with a made-up printer problem. [Watch it sharp
 
 <!-- computer use -->
 
+### Claude at the mouse
+
+<a href="docs/media/computer-use.mp4"><img src="docs/media/computer-use.gif" width="860" alt="On another PC, Claude opens Paint and draws a snowman with the mouse. A small figure runs along next to the pointer, and the Deskside window on the right lists every step."></a>
+
+Real footage: Claude on another PC, asked to draw a snowman in Paint with nothing but the mouse and keyboard. It took two minutes; this plays six times faster. The little one runs along next to the pointer, so your friend always sees who is moving it. [Video at three times the speed](docs/media/computer-use.mp4)
+
 ## Start
 
 **Your friend** (Windows 10 or 11): send them **[yafi-s.github.io/deskside](https://yafi-s.github.io/deskside/)**. The page explains the download in plain words.
